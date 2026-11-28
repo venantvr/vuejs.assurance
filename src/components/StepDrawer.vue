@@ -6,6 +6,7 @@ import { useUiStore } from '@/stores/ui.js'
 import { CHANNELS, createAttachment, createStep, safeUrl } from '@/lib/model.js'
 import { copyToClipboard, pjFilename } from '@/lib/format.js'
 import { driveDownloadLink } from '@/lib/gdrive.js'
+import { isModifiedClick } from '@/lib/preview.js'
 import ActorPicker from './ActorPicker.vue'
 import DrivePicker from './DrivePicker.vue'
 
@@ -111,6 +112,17 @@ function linkDriveFile ({ name, url, downloadUrl }) {
 async function copyFilename (att) {
   const ok = await copyToClipboard(pjFilename(att, form.value.date))
   ui.toast(ok ? 'Nom de fichier copié' : 'Copie impossible', { type: ok ? 'info' : 'error' })
+}
+
+function onPreviewClick (event, att) {
+  const url = safeUrl(att.url)
+  if (!url || isModifiedClick(event)) return
+  event.preventDefault()
+  const linked = form.value.attachments
+    .filter((a) => safeUrl(a.url))
+    .map((a) => ({ attachment: { ...a, url: safeUrl(a.url) }, step: form.value }))
+  const index = Math.max(0, linked.findIndex((item) => item.attachment.id === att.id))
+  ui.openPreview({ ...att, url }, { step: form.value, list: linked, index })
 }
 
 function confirmRemove () {
@@ -229,9 +241,10 @@ function confirmRemove () {
                 :href="safeUrl(att.url)"
                 target="_blank"
                 rel="noopener noreferrer"
-                title="Ouvrir le lien"
-                aria-label="Ouvrir le lien"
-              >↗</a>
+                title="Aperçu de la pièce (Ctrl+clic : nouvel onglet)"
+                aria-label="Aperçu de la pièce"
+                @click="onPreviewClick($event, att)"
+              >👁</a>
               <a
                 v-if="att.downloadUrl || driveDownloadLink(att.url)"
                 class="btn btn-sm btn-icon-sm"

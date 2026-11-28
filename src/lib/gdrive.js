@@ -154,6 +154,21 @@ export function driveIdFromUrl (url) {
 }
 
 /**
+ * URL d'aperçu intégrable (iframe) Google Drive / Docs / Sheets / Slides.
+ * Retourne '' si l'URL n'est pas un lien Drive reconnu.
+ */
+export function drivePreviewLink (urlOrId) {
+  const value = String(urlOrId || '').trim()
+  if (!value) return ''
+  const docMatch = value.match(/\/(document|spreadsheets|presentation)\/d\/([A-Za-z0-9_-]{10,})/)
+  if (docMatch) {
+    return `https://docs.google.com/${docMatch[1]}/d/${encodeURIComponent(docMatch[2])}/preview`
+  }
+  const id = driveIdFromUrl(value) || (/^[A-Za-z0-9_-]{10,}$/.test(value) ? value : '')
+  return id ? `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview` : ''
+}
+
+/**
  * Lien de téléchargement direct. Pour un fichier binaire Drive fournit
  * `webContentLink` ; sinon on dérive l'URL `uc?export=download` de l'identifiant
  * (les documents Google natifs n'ont pas de téléchargement direct : vide).
@@ -310,24 +325,48 @@ const GOOGLE_NATIVE = 'application/vnd.google-apps.'
 const MAX_PIECE_BYTES = 200 * 1024 * 1024
 
 /**
- * Récupère le contenu d'un fichier Drive par l'API (jeton lecture seule) : seul
- * moyen pour un navigateur, les liens de partage n'étant pas lisibles en CORS.
- * Les documents Google natifs sont exportés en PDF. Retourne
- * { ok, blob, name, mimeType, exported } ou { ok: false, error }.
+ * Lit les métadonnées d'un fichier Drive (nom, type MIME, taille, liens).
+ * Retourne { ok, id, name, mimeType, size, webViewLink, webContentLink } ou { ok: false, error }.
  */
-export async function fetchDriveFile (token, fileId) {
+export async function fetchDriveMetadata (token, fileId, { signal } = {}) {
   const headers = { Authorization: `Bearer ${String(token || '').trim()}` }
   const id = encodeURIComponent(fileId)
-  let meta
   try {
-    const res = await fetch(`${API}/${id}?fields=id,name,mimeType,size&supportsAllDrives=true`, { headers })
+    const res = await fetch(`${API}/${id}?fields=id,name,mimeType,size,webViewLink,webContentLink&supportsAllDrives=true`, { headers, signal })
     if (!res.ok) {
       const reasons = { 401: 'jeton expiré', 403: 'accès refusé', 404: 'fichier introuvable ou non partagé avec ce compte' }
       return { ok: false, status: res.status, error: reasons[res.status] || `HTTP ${res.status}` }
     }
-    meta = await res.json()
-  } catch {
+    const meta = await res.json()
+    return {
+      ok: true,
+      id: meta.id || fileId,
+      name: meta.name || '',
+      mimeType: meta.mimeType || '',
+      size: Number(meta.size) || 0,
+      webViewLink: meta.webViewLink || '',
+      webContentLink: meta.webContentLink || ''
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') return { ok: false, aborted: true, error: 'annulé' }
     return { ok: false, error: 'Drive injoignable' }
+  }
+}
+
+/**
+ * Récupère le contenu d'un fichier Drive par l'API (jeton lecture seule) : seul
+ * moyen pour un navigateur, les liens de partage n'étant pas lisibles en CORS.
+ * Les documents Google natifs sont exportés en PDF. Retourne
+ * { ok, blob, name, mimeType, originalMimeType, size, exported } ou { ok: false, error }.
+ */
+export async function fetchDriveFile (token, fileId, { signal, meta: preloadedMeta = null } = {}) {
+  const headers = { Authorization: `Bearer ${String(token || '').trim()}` }
+  const id = encodeURIComponent(fileId)
+  let meta = preloadedMeta
+  if (!meta) {
+    const res = await fetchDriveMetadata(token, fileId, { signal })
+    if (!res.ok) return res
+    meta = res
   }
   const native = String(meta.mimeType || '').startsWith(GOOGLE_NATIVE)
   if (native && meta.mimeType === `${GOOGLE_NATIVE}folder`) return { ok: false, error: 'c\'est un dossier' }
@@ -338,10 +377,21 @@ export async function fetchDriveFile (token, fileId) {
     ? `${API}/${id}/export?mimeType=${encodeURIComponent('application/pdf')}`
     : `${API}/${id}?alt=media&supportsAllDrives=true`
   try {
-    const res = await fetch(url, { headers })
+    const res = await fetch(url, { headers, signal })
     if (!res.ok) return { ok: false, status: res.status, error: native ? 'export PDF impossible pour ce document' : `lecture refusée (HTTP ${res.status})` }
-    return { ok: true, blob: await res.blob(), name: meta.name || '', mimeType: native ? 'application/pdf' : meta.mimeType, exported: native }
-  } catch {
+    const blob = await res.blob()
+    const mimeType = native ? 'application/pdf' : (meta.mimeType || blob.type || '')
+    return {
+      ok: true,
+      blob,
+      name: meta.name || '',
+      mimeType,
+      originalMimeType: meta.mimeType || '',
+      size: Number(meta.size) || blob.size || 0,
+      exported: native
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') return { ok: false, aborted: true, error: 'annulé' }
     return { ok: false, error: 'téléchargement interrompu' }
   }
 }

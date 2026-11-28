@@ -5,6 +5,7 @@ import draggable from 'vuedraggable'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
 import { copyToClipboard, formatDateFR, pjFilename } from '@/lib/format.js'
+import { isModifiedClick } from '@/lib/preview.js'
 
 const store = useDossiersStore()
 const ui = useUiStore()
@@ -34,6 +35,20 @@ function detach (step) {
   const code = step.pjCode || 'la pièce'
   store.detachAttachment(step.id)
   ui.toast(`${code} détachée de l'étape — Ctrl+Z pour annuler`)
+}
+
+function onPreviewClick (event, att, step) {
+  const url = att?.url || step?.pjUrl
+  if (!url || isModifiedClick(event)) return
+  event.preventDefault()
+  const linked = attachments.value
+    .filter((item) => item.attachment?.url || item.step?.pjUrl)
+    .map((item) => ({
+      attachment: item.attachment?.url ? item.attachment : { ...item.attachment, url: item.step.pjUrl },
+      step: item.step
+    }))
+  const index = Math.max(0, linked.findIndex((item) => item.attachment.id === att.id))
+  ui.openPreview(att?.url ? att : { ...att, url }, { step, list: linked, index })
 }
 
 async function copyAll () {
@@ -85,12 +100,13 @@ async function copyAll () {
               <span class="pj-title">{{ element.pjName || 'Document' }}</span>
               <span class="pj-acts no-print">
                 <a
-                  v-if="element.pjUrl"
+                  v-if="att.url || element.pjUrl"
                   class="btn btn-sm btn-ghost"
-                  :href="element.pjUrl"
+                  :href="att.url || element.pjUrl"
                   target="_blank"
                   rel="noopener noreferrer"
-                  title="Ouvrir la pièce (Google Drive)"
+                  title="Aperçu de la pièce (Ctrl+clic : nouvel onglet)"
+                  @click="onPreviewClick($event, att, element)"
                 >🔗</a>
                 <button class="btn btn-sm btn-ghost" title="Copier le nom de fichier" @click="copyOne(element)">⧉</button>
                 <button class="btn btn-sm btn-ghost" title="Ouvrir l'étape rattachée" @click="ui.openDrawer(element)">✎</button>

@@ -1,14 +1,25 @@
 <script setup>
 import { computed } from 'vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
+import { useUiStore } from '@/stores/ui.js'
 import { formatCurrency, formatDateFR } from '@/lib/format.js'
 import { actorsLabel, channelOf } from '@/lib/model.js'
+import { isModifiedClick } from '@/lib/preview.js'
 
 const props = defineProps({ steps: { type: Array, required: true } })
 const store = useDossiersStore()
+const ui = useUiStore()
 defineEmits(['edit', 'remove'])
 
 const total = computed(() => props.steps.reduce((sum, s) => sum + (Number.parseFloat(s.amount) || 0), 0))
+
+function onPreviewClick (event, step, att) {
+  if (isModifiedClick(event)) return
+  event.preventDefault()
+  const linked = (step.attachments || []).filter((a) => a.url).map((a) => ({ attachment: a, step }))
+  const index = Math.max(0, linked.findIndex((item) => item.attachment.id === att.id))
+  ui.openPreview(att, { step, list: linked, index })
+}
 </script>
 
 <template>
@@ -38,7 +49,23 @@ const total = computed(() => props.steps.reduce((sum, s) => sum + (Number.parseF
           <td class="nowrap">{{ channelOf(step.channel) ? `${channelOf(step.channel).icon} ${channelOf(step.channel).short}` : '—' }}</td>
           <td class="num">{{ Number.parseFloat(step.amount) ? formatCurrency(step.amount) : '—' }}</td>
           <td>{{ step.impact }}</td>
-          <td class="nowrap">{{ (step.attachments || []).map((a) => a.code || 'PJ').join(', ') || '—' }}</td>
+          <td class="nowrap">
+            <template v-if="(step.attachments || []).length">
+              <template v-for="(att, idx) in step.attachments" :key="att.id">
+                <template v-if="idx > 0">, </template>
+                <a
+                  v-if="att.url"
+                  :href="att.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="`Aperçu de ${att.name || att.code || 'la pièce'} (Ctrl+clic : nouvel onglet)`"
+                  @click="onPreviewClick($event, step, att)"
+                >{{ att.code || 'PJ' }}</a>
+                <span v-else>{{ att.code || 'PJ' }}</span>
+              </template>
+            </template>
+            <template v-else>—</template>
+          </td>
           <td class="no-print nowrap">
             <button class="btn btn-sm btn-ghost" title="Modifier" @click="$emit('edit', step)">✎</button>
             <button class="btn btn-sm btn-ghost btn-danger" title="Supprimer" @click="$emit('remove', step)">🗑</button>

@@ -60,6 +60,7 @@ export const useUiStore = defineStore('ui', () => {
   // Dialogues
   const dialog = ref(null) // 'presets' | 'new-dossier' | 'help' | 'mail'
   const drawerStep = ref(null)
+  const previewItem = ref(null) // { attachment, step, list, index }
   const confirmBox = ref(null)
   const toasts = ref([])
 
@@ -172,6 +173,32 @@ export const useUiStore = defineStore('ui', () => {
   function openDrawer (step) { drawerStep.value = step }
   function closeDrawer () { drawerStep.value = null }
 
+  function openPreview (attachment, { step = null, list = null, index = 0 } = {}) {
+    if (!attachment?.url) return
+    const items = Array.isArray(list) && list.length ? list : [{ attachment, step }]
+    const safeIndex = Math.max(0, Math.min(index, items.length - 1))
+    previewItem.value = {
+      attachment: items[safeIndex].attachment,
+      step: items[safeIndex].step ?? step,
+      list: items,
+      index: safeIndex
+    }
+  }
+
+  function navigatePreview (delta) {
+    const cur = previewItem.value
+    if (!cur || !cur.list || cur.list.length < 2) return
+    const next = (cur.index + delta + cur.list.length) % cur.list.length
+    previewItem.value = {
+      ...cur,
+      index: next,
+      attachment: cur.list[next].attachment,
+      step: cur.list[next].step ?? cur.step
+    }
+  }
+
+  function closePreview () { previewItem.value = null }
+
   function confirm ({ title, message, confirmLabel = 'Confirmer', danger = true, onConfirm }) {
     confirmBox.value = { title, message, confirmLabel, danger, onConfirm }
   }
@@ -185,12 +212,13 @@ export const useUiStore = defineStore('ui', () => {
   /** Ferme le premier calque ouvert ; indique si quelque chose a été fermé. */
   function closeTopLayer () {
     if (confirmBox.value) { confirmBox.value = null; return true }
+    if (previewItem.value) { previewItem.value = null; return true }
     if (dialog.value) { dialog.value = null; return true }
     if (drawerStep.value) { drawerStep.value = null; return true }
     return false
   }
 
-  const hasOverlay = computed(() => Boolean(confirmBox.value || dialog.value || drawerStep.value))
+  const hasOverlay = computed(() => Boolean(confirmBox.value || previewItem.value || dialog.value || drawerStep.value))
 
   return {
     theme,
@@ -227,6 +255,7 @@ export const useUiStore = defineStore('ui', () => {
     filtersActive,
     dialog,
     drawerStep,
+    previewItem,
     confirmBox,
     toasts,
     hasOverlay,
@@ -241,6 +270,9 @@ export const useUiStore = defineStore('ui', () => {
     closeDialog,
     openDrawer,
     closeDrawer,
+    openPreview,
+    navigatePreview,
+    closePreview,
     confirm,
     resolveConfirm,
     closeTopLayer

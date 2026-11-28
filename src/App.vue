@@ -23,6 +23,7 @@ import { useFiles } from './composables/useFiles.js'
 import BackupsDialog from './components/dialogs/BackupsDialog.vue'
 import ZipExportDialog from './components/dialogs/ZipExportDialog.vue'
 import SyncDialog from './components/dialogs/SyncDialog.vue'
+import AttachmentPreviewDialog from './components/dialogs/AttachmentPreviewDialog.vue'
 import { watch } from 'vue'
 import { useAutoSync, isHosted } from './composables/useAutoSync.js'
 
@@ -156,6 +157,7 @@ function confirmDeleteDossier () {
     <BackupsDialog v-if="ui.dialog === 'backups'" />
     <ZipExportDialog v-if="ui.dialog === 'zip'" />
     <SyncDialog v-if="ui.dialog === 'sync'" />
+    <AttachmentPreviewDialog v-if="ui.previewItem" />
     <ConfirmDialog v-if="ui.confirmBox" />
 
     <div v-if="isDraggingFile" class="dropzone">⬇ Déposez un fichier .json pour l'importer</div>

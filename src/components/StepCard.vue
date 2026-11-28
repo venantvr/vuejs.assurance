@@ -1,8 +1,10 @@
 <script setup>
 import { computed } from 'vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
+import { useUiStore } from '@/stores/ui.js'
 import { formatCurrency, formatDateFR, pjFilename } from '@/lib/format.js'
 import { channelOf } from '@/lib/model.js'
+import { isModifiedClick } from '@/lib/preview.js'
 
 const props = defineProps({
   step: { type: Object, required: true },
@@ -12,11 +14,20 @@ const props = defineProps({
 const emit = defineEmits(['edit', 'duplicate', 'insert-after', 'remove', 'copy-pj', 'toggle-question', 'answer-question', 'remove-question', 'shift-date'])
 
 const store = useDossiersStore()
+const ui = useUiStore()
 const category = computed(() => store.category(props.step.category))
 const amount = computed(() => Number.parseFloat(props.step.amount) || 0)
 const attachments = computed(() => props.step.attachments || [])
 const channel = computed(() => channelOf(props.step.channel))
 const hasOpenQuestion = computed(() => Boolean(props.step.question?.trim()) && !props.step.questionResolved)
+
+function onPreviewClick (event, att) {
+  if (isModifiedClick(event)) return
+  event.preventDefault()
+  const linked = attachments.value.filter((a) => a.url).map((a) => ({ attachment: a, step: props.step }))
+  const index = Math.max(0, linked.findIndex((item) => item.attachment.id === att.id))
+  ui.openPreview(att, { step: props.step, list: linked, index })
+}
 </script>
 
 <template>
@@ -62,7 +73,8 @@ const hasOpenQuestion = computed(() => Boolean(props.step.question?.trim()) && !
           :href="att.url"
           target="_blank"
           rel="noopener noreferrer"
-          :title="`Ouvrir ${att.name || 'la pièce'}`"
+          :title="`Aperçu de ${att.name || 'la pièce'} (Ctrl+clic : nouvel onglet)`"
+          @click="onPreviewClick($event, att)"
         >🔗</a>
         <a
           v-if="att.downloadUrl"
