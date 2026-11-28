@@ -5,11 +5,13 @@ import { installBrowserEnv } from './helpers/browser-env.js'
 import { drivePreviewLink, fetchDriveFile, fetchDriveMetadata } from '@/lib/gdrive.js'
 import {
   canRenderBlobNatively,
+  decodeHtmlBlob,
   formatFileSize,
   isModifiedClick,
   mimeLabelFor,
   parseCsv,
   parseEml,
+  prepareHtmlForPreview,
   previewKindFor
 } from '@/lib/preview.js'
 import { useUiStore } from '@/stores/ui.js'
@@ -61,6 +63,9 @@ describe('previewKindFor & canRenderBlobNatively', () => {
     assert.equal(previewKindFor('application/json', 'dossier.json'), 'json')
     assert.equal(previewKindFor('message/rfc822', 'reponse.eml'), 'eml')
     assert.equal(previewKindFor('text/plain', 'echange.eml'), 'eml')
+    assert.equal(previewKindFor('text/html', 'courrier.html'), 'html')
+    assert.equal(previewKindFor('text/plain', 'page.htm'), 'html')
+    assert.equal(previewKindFor('', 'extrait.html'), 'html')
     assert.equal(previewKindFor('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'lettre.docx'), 'office')
     assert.equal(previewKindFor('', '', 'https://cdn.example.com/photos/degat.webp?v=2'), 'image')
     assert.equal(previewKindFor('', '', 'https://example.com/page'), 'other')
@@ -135,6 +140,32 @@ describe('parseEml', () => {
     assert.equal(parsed.to, 'assure@example.com')
     assert.equal(parsed.subject, 'Reponse réclamation')
     assert.match(parsed.body, /pris en charge à hauteur de 450 €/)
+    assert.match(parsed.html, /<base target="_blank">/)
+    assert.match(parsed.html, /<p>HTML ignoré car text\/plain présent<\/p>/)
+  })
+})
+
+describe('HTML preview helpers', () => {
+  it('prépare un document complet ou un fragment avec base target=_blank', () => {
+    const full = prepareHtmlForPreview('<html><head><title>Test</title></head><body><p>Bonjour</p></body></html>')
+    assert.match(full, /<head><base target="_blank"><title>Test<\/title><\/head>/)
+    const frag = prepareHtmlForPreview('<h1>Titre</h1><p>Contenu</p>')
+    assert.match(frag, /^<!doctype html>/)
+    assert.match(frag, /<base target="_blank">/)
+    assert.match(frag, /<body><h1>Titre<\/h1><p>Contenu<\/p><\/body>/)
+  })
+
+  it('décode un blob HTML en respectant le meta charset windows-1252', async () => {
+    // "é" en windows-1252 = 0xE9
+    const head = '<meta charset="windows-1252"><p>D'
+    const tail = 'gât</p>'
+    const bytes = Uint8Array.from([
+      ...[...head].map((c) => c.charCodeAt(0)),
+      0xe9,
+      ...[...tail].map((c) => (c === 'â' ? 0xe2 : c.charCodeAt(0)))
+    ])
+    const decoded = await decodeHtmlBlob(new Blob([bytes], { type: 'text/html' }))
+    assert.match(decoded, /<p>Dégât<\/p>/)
   })
 })
 

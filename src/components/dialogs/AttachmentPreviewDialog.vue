@@ -28,10 +28,12 @@ import {
 } from '@/lib/gdrive.js'
 import {
   canRenderBlobNatively,
+  decodeHtmlBlob,
   formatFileSize,
   mimeLabelFor,
   parseCsv,
   parseEml,
+  prepareHtmlForPreview,
   previewKindFor
 } from '@/lib/preview.js'
 
@@ -48,6 +50,7 @@ const rawBlob = ref(null)
 const exportedPdf = ref(false)
 const effectiveMime = ref('')
 const textContent = ref('')
+const htmlDoc = ref('')
 const formattedJson = ref('')
 const csvData = ref(null)
 const emlData = ref(null)
@@ -92,7 +95,7 @@ const subtitleParts = computed(() => {
 })
 
 const canToggleMode = computed(() => Boolean(driveId.value && !ui.driveTokenStale && canRenderBlobNatively(kind.value, meta.value?.size || 0)))
-const isTextKind = computed(() => ['text', 'json', 'csv', 'eml', 'markdown'].includes(kind.value))
+const isTextKind = computed(() => ['text', 'json', 'csv', 'eml', 'markdown', 'html'].includes(kind.value))
 
 function cleanupBlob () {
   if (blobUrl.value) {
@@ -118,6 +121,7 @@ function resetState () {
   exportedPdf.value = false
   effectiveMime.value = ''
   textContent.value = ''
+  htmlDoc.value = ''
   formattedJson.value = ''
   csvData.value = null
   emlData.value = null
@@ -203,6 +207,15 @@ async function loadCurrent () {
   effectiveMime.value = fileRes.mimeType
   const finalKind = previewKindFor(fileRes.mimeType, fileRes.name || item.attachment.name, targetUrl)
   kind.value = finalKind
+
+  if (finalKind === 'html') {
+    const raw = await decodeHtmlBlob(fileRes.blob)
+    if (seq !== loadSeq) return
+    textContent.value = raw
+    htmlDoc.value = prepareHtmlForPreview(raw)
+    phase.value = 'native'
+    return
+  }
 
   if (['text', 'json', 'csv', 'eml', 'markdown'].includes(finalKind)) {
     const raw = await fileRes.blob.text()
@@ -359,11 +372,12 @@ onBeforeUnmount(() => {
 
       <div v-else-if="phase === 'native' && isTextKind" class="preview-bar">
         <button
-          v-if="kind === 'csv' || kind === 'eml'"
+          v-if="kind === 'html' || kind === 'csv' || kind === 'eml'"
           class="btn btn-sm"
           @click="showRaw = !showRaw"
-        >{{ showRaw ? 'Vue interprétée' : 'Texte brut' }}</button>
-        <button class="btn btn-sm" @click="copyText">⧉ Copier le texte</button>
+        >{{ showRaw ? 'Vue interprétée' : (kind === 'html' ? 'Code source' : 'Texte brut') }}</button>
+        <button class="btn btn-sm" @click="copyText">⧉ {{ kind === 'html' ? 'Copier le HTML' : 'Copier le texte' }}</button>
+        <span v-if="kind === 'html' && !showRaw" class="xsmall muted">Rendu isolé (scripts désactivés)</span>
         <span v-if="kind === 'csv' && csvData" class="xsmall muted">
           {{ csvData.rows.length }} ligne(s){{ csvData.truncated ? ' (tronqué à 500)' : '' }}
         </span>
@@ -372,6 +386,9 @@ onBeforeUnmount(() => {
       <div v-else-if="phase === 'drive-embed' && (notice || ui.driveTokenStale)" class="preview-bar preview-bar-info">
         <span class="xsmall muted grow">
           <template v-if="notice">{{ notice }}</template>
+          <template v-else-if="kind === 'html'">
+            Le lecteur Google Drive affiche les fichiers HTML en code source — connectez Drive en lecture seule pour afficher la page interprétée.
+          </template>
           <template v-else>
             Aperçu via le lecteur Google Drive — si une page de connexion apparaît (cookies tiers bloqués),
             connectez Drive en lecture seule pour afficher le fichier directement.
@@ -386,7 +403,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Corps d'affichage -->
-      <div class="preview-body" :class="{ 'is-canvas': kind === 'image' || kind === 'video', 'is-frame': phase === 'drive-embed' || (kind === 'pdf' && (phase === 'native' || phase === 'direct')) }">
+      <div class="preview-body" :class="{ 'is-canvas': kind === 'image' || kind === 'video', 'is-frame': phase === 'drive-embed' || (kind === 'pdf' && (phase === 'native' || phase === 'direct')) || (phase === 'native' && kind === 'html' && !showRaw) }">
         <!-- Chargement -->
         <div v-if="phase === 'loading'" class="preview-state">
           <div class="spinner" aria-hidden="true" />
@@ -446,6 +463,16 @@ onBeforeUnmount(() => {
           />
         </div>
 
+        <!-- Page HTML rendue dans une iframe isolée (sans script ni accès à l'app) -->
+        <iframe
+          v-else-if="phase === 'native' && kind === 'html' && !showRaw"
+          :srcdoc="htmlDoc"
+          sandbox="allow-popups allow-popups-to-escape-sandbox"
+          referrerpolicy="no-referrer"
+          class="preview-frame"
+          :title="displayTitle"
+        />
+
         <!-- CSV interprété en tableau -->
         <div v-else-if="phase === 'native' && kind === 'csv' && !showRaw && csvData && csvData.headers.length" class="csv-wrap">
           <table class="csv-table">
@@ -471,7 +498,15 @@ onBeforeUnmount(() => {
             <template v-if="emlData.cc"><dt>Cc</dt><dd>{{ emlData.cc }}</dd></template>
             <template v-if="emlData.date"><dt>Date</dt><dd>{{ emlData.date }}</dd></template>
           </dl>
-          <pre class="text-view eml-body">{{ emlData.body || '(Corps de message vide)' }}</pre>
+          <iframe
+            v-if="emlData.html"
+            :srcdoc="emlData.html"
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            referrerpolicy="no-referrer"
+            class="eml-frame"
+            :title="emlData.subject || displayTitle"
+          />
+          <pre v-else class="text-view eml-body">{{ emlData.body || '(Corps de message vide)' }}</pre>
         </div>
 
         <!-- Texte / JSON / Markdown / brut -->
@@ -584,6 +619,11 @@ onBeforeUnmount(() => {
   padding: 14px 16px; background: var(--surface);
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   font-family: var(--sans); font-size: 13.5px;
+}
+.eml-frame {
+  flex: 1 1 auto; min-height: 360px; width: 100%;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: #fff;
 }
 
 @media (max-width: 640px) {

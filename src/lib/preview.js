@@ -43,7 +43,8 @@ const EXT_KINDS = {
   json: 'json',
   eml: 'eml',
   md: 'markdown', markdown: 'markdown',
-  txt: 'text', log: 'text', xml: 'text', yaml: 'text', yml: 'text', ini: 'text', conf: 'text', html: 'text', htm: 'text',
+  html: 'html', htm: 'html', xhtml: 'html',
+  txt: 'text', log: 'text', xml: 'text', yaml: 'text', yml: 'text', ini: 'text', conf: 'text',
   doc: 'office', docx: 'office', xls: 'office', xlsx: 'office', ppt: 'office', pptx: 'office',
   odt: 'office', ods: 'office', odp: 'office', rtf: 'office', heic: 'office', heif: 'office'
 }
@@ -71,9 +72,11 @@ export function previewKindFor (mimeType = '', filename = '', url = '') {
     if (mime === 'text/csv' || mime === 'text/tab-separated-values') return 'csv'
     if (mime === 'application/json' || mime.endsWith('+json')) return 'json'
     if (mime === 'message/rfc822') return 'eml'
+    if (mime === 'text/html' || mime === 'application/xhtml+xml') return 'html'
     if (mime === 'text/markdown' || mime === 'text/x-markdown') return 'markdown'
     if (OFFICE_MIMES.has(mime)) return 'office'
     if (mime.startsWith('text/') || mime === 'application/xml' || mime.endsWith('+xml')) {
+      if (ext === 'html' || ext === 'htm' || ext === 'xhtml') return 'html'
       if (ext === 'csv' || ext === 'tsv') return 'csv'
       if (ext === 'eml') return 'eml'
       if (ext === 'md' || ext === 'markdown') return 'markdown'
@@ -87,6 +90,7 @@ export function previewKindFor (mimeType = '', filename = '', url = '') {
 }
 
 const MAX_TEXT_BYTES = 5 * 1024 * 1024
+const MAX_HTML_BYTES = 15 * 1024 * 1024
 const MAX_MEDIA_BYTES = 80 * 1024 * 1024
 
 /** Indique si le navigateur peut interpréter directement le blob (sans passer par l'iframe Drive). */
@@ -94,6 +98,7 @@ export function canRenderBlobNatively (kind, size = 0) {
   const bytes = Number(size) || 0
   if (kind === 'image' || kind === 'pdf' || kind === 'audio') return bytes <= MAX_MEDIA_BYTES
   if (kind === 'video') return bytes <= MAX_MEDIA_BYTES
+  if (kind === 'html') return bytes <= MAX_HTML_BYTES
   if (kind === 'text' || kind === 'json' || kind === 'csv' || kind === 'eml' || kind === 'markdown') {
     return bytes <= MAX_TEXT_BYTES
   }
@@ -117,6 +122,7 @@ export function mimeLabelFor (mimeType = '', kind = 'other', exported = false) {
     csv: 'Tableau CSV',
     json: 'JSON',
     eml: 'Courriel (.eml)',
+    html: 'Page HTML',
     markdown: 'Markdown',
     text: 'Texte',
     office: 'Document'
@@ -298,7 +304,42 @@ function parseHeadersBlock (headerText) {
   return headers
 }
 
-function extractTextPart (headers, body) {
+/**
+ * Décode un Blob HTML en respectant le charset déclaré (<meta charset="..."> ou
+ * Content-Type), utile pour d'anciennes pages ou courriels encodés en ISO-8859-1 /
+ * Windows-1252.
+ */
+export async function decodeHtmlBlob (blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  const probe = new TextDecoder('latin1').decode(bytes.subarray(0, 4096))
+  const match = probe.match(/charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)/i)
+  const charset = (match?.[1] || 'utf-8').toLowerCase()
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(bytes)
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  }
+}
+
+/**
+ * Prépare un document ou fragment HTML pour un affichage dans une iframe
+ * sandboxée (sans script ni accès à l'origine parente) :
+ * - garantit `<base target="_blank">` pour que les liens s'ouvrent dans un onglet
+ * - enveloppe proprement les fragments sans `<html>`/`<body>` avec une mise en page lisible
+ */
+export function prepareHtmlForPreview (rawHtml) {
+  const html = String(rawHtml || '')
+  const baseTag = '<base target="_blank">'
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${baseTag}`)
+  }
+  if (/<html[\s>]/i.test(html)) {
+    return html.replace(/<html(\s[^>]*)?>/i, (m) => `${m}<head><meta charset="utf-8">${baseTag}</head>`)
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${baseTag}<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:14px;line-height:1.55;color:#0f172a;background:#fff;margin:18px 22px;word-wrap:break-word;}img{max-width:100%;height:auto;}table{max-width:100%;border-collapse:collapse;}</style></head><body>${html}</body></html>`
+}
+
+function extractParts (headers, body, cidMap = new Map()) {
   const ct = headers['content-type'] || 'text/plain; charset=utf-8'
   const charset = (ct.match(/charset="?([^";\s]+)"?/i)?.[1]) || 'utf-8'
   const boundaryMatch = ct.match(/boundary="?([^";\r\n]+)"?/i)
@@ -315,27 +356,37 @@ function extractTextPart (headers, body) {
       const pHeaders = parseHeadersBlock(part.slice(0, sep).replace(/^\r?\n/, ''))
       const pBody = part.slice(sep).replace(/^\r?\n\r?\n/, '').replace(/\r?\n$/, '')
       const pCt = (pHeaders['content-type'] || 'text/plain').toLowerCase()
+      const cid = (pHeaders['content-id'] || '').replace(/^<|>$/g, '').trim()
+      if (cid && pCt.startsWith('image/') && (pHeaders['content-transfer-encoding'] || '').trim().toLowerCase() === 'base64') {
+        const mime = pCt.split(';')[0].trim()
+        cidMap.set(cid, `data:${mime};base64,${pBody.replace(/\s+/g, '')}`)
+        continue
+      }
       if (pCt.startsWith('multipart/')) {
-        const nested = extractTextPart(pHeaders, pBody)
-        if (nested && !plain) plain = nested
+        const nested = extractParts(pHeaders, pBody, cidMap)
+        if (nested.plain && !plain) plain = nested.plain
+        if (nested.html && !html) html = nested.html
       } else if (pCt.startsWith('text/plain') && !plain) {
         const pCharset = (pCt.match(/charset="?([^";\s]+)"?/i)?.[1]) || 'utf-8'
         plain = decodeBody(pBody, pHeaders['content-transfer-encoding'], pCharset).trim()
       } else if (pCt.startsWith('text/html') && !html) {
         const pCharset = (pCt.match(/charset="?([^";\s]+)"?/i)?.[1]) || 'utf-8'
-        html = stripHtmlToText(decodeBody(pBody, pHeaders['content-transfer-encoding'], pCharset))
+        html = decodeBody(pBody, pHeaders['content-transfer-encoding'], pCharset).trim()
       }
     }
-    return plain || html || ''
+    return { plain, html }
   }
 
-  const decoded = decodeBody(body, headers['content-transfer-encoding'], charset)
-  return ct.toLowerCase().startsWith('text/html') ? stripHtmlToText(decoded) : decoded.trim()
+  const decoded = decodeBody(body, headers['content-transfer-encoding'], charset).trim()
+  if (ct.toLowerCase().startsWith('text/html')) {
+    return { plain: stripHtmlToText(decoded), html: decoded }
+  }
+  return { plain: decoded, html: '' }
 }
 
 /**
- * Parseur léger de fichier courriel `.eml` (RFC 5322) pour aperçu sécurisé en texte.
- * Retourne { from, to, cc, date, subject, body }.
+ * Parseur léger de fichier courriel `.eml` (RFC 5322) pour aperçu interprété.
+ * Retourne { from, to, cc, date, subject, body, html }.
  */
 export function parseEml (raw) {
   const normalized = String(raw || '')
@@ -343,6 +394,13 @@ export function parseEml (raw) {
   const headerBlock = sep >= 0 ? normalized.slice(0, sep) : normalized
   const bodyBlock = sep >= 0 ? normalized.slice(sep).replace(/^\r?\n\r?\n/, '') : ''
   const headers = parseHeadersBlock(headerBlock)
+  const cidMap = new Map()
+  const { plain, html: rawHtml } = extractParts(headers, bodyBlock, cidMap)
+
+  let html = rawHtml
+  if (html && cidMap.size) {
+    html = html.replace(/cid:([^"'\s)>]+)/gi, (full, id) => cidMap.get(id) || full)
+  }
 
   return {
     from: decodeRfc2047(headers.from || ''),
@@ -350,6 +408,7 @@ export function parseEml (raw) {
     cc: decodeRfc2047(headers.cc || ''),
     date: headers.date || '',
     subject: decodeRfc2047(headers.subject || ''),
-    body: extractTextPart(headers, bodyBlock)
+    body: plain || (html ? stripHtmlToText(html) : ''),
+    html: html ? prepareHtmlForPreview(html) : ''
   }
 }
