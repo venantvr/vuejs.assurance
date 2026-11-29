@@ -14,6 +14,12 @@ export const useUiStore = defineStore('ui', () => {
   const showKpis = ref(prefs.showKpis === true)
   /** Écarts de temps entre étapes : affichés par défaut, désactivables. */
   const showGaps = ref(prefs.showGaps !== false)
+  /** Sections repliées par défaut : 1 (summary), 2 (capture), 3 (parties), 5 (questions). */
+  const DEFAULT_COLLAPSED = { summary: true, capture: true, parties: true, questions: true }
+  const collapsedSections = ref({
+    ...DEFAULT_COLLAPSED,
+    ...(prefs.collapsedSections && typeof prefs.collapsedSections === 'object' ? prefs.collapsedSections : {})
+  })
   /**
    * Jeton d'accès Google Drive (lecture). Préférence locale du navigateur :
    * jamais inclus dans la base, les exports .json ou le courrier généré.
@@ -87,6 +93,23 @@ export const useUiStore = defineStore('ui', () => {
   function toggleGaps () {
     showGaps.value = !showGaps.value
     savePrefs({ ...loadPrefs(), showGaps: showGaps.value })
+  }
+
+  function isCollapsed (key) {
+    return collapsedSections.value[key] === true
+  }
+
+  function setSectionCollapsed (key, value) {
+    collapsedSections.value = { ...collapsedSections.value, [key]: Boolean(value) }
+    savePrefs({ ...loadPrefs(), collapsedSections: collapsedSections.value })
+  }
+
+  function toggleSection (key) {
+    setSectionCollapsed(key, !isCollapsed(key))
+  }
+
+  function expandSection (key) {
+    if (isCollapsed(key)) setSectionCollapsed(key, false)
   }
 
   function setDriveToken (value, expiresIn = 0) {
@@ -225,6 +248,10 @@ export const useUiStore = defineStore('ui', () => {
     density,
     showKpis,
     showGaps,
+    collapsedSections,
+    isCollapsed,
+    toggleSection,
+    expandSection,
     driveToken,
     driveTokenExpiresAt,
     driveTokenStale,

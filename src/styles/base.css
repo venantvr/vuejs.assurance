@@ -170,7 +170,20 @@ select { cursor: pointer; }
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
 }
+.sec-head.is-collapsed { padding-bottom: 0; margin-bottom: 0; border-bottom: 0; }
 .sec-head h2 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-soft); }
+.sec-toggle {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: none; border: 0; padding: 2px 4px; margin: -2px -4px; border-radius: 7px;
+  cursor: pointer; font: inherit; color: inherit; text-align: left;
+}
+.sec-toggle:hover { background: var(--bg-soft); }
+.sec-toggle:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.sec-chev {
+  display: inline-block; width: 12px; text-align: center;
+  font-size: 11px; color: var(--text-faint); transition: transform .14s;
+}
+.sec-body.is-collapsed { display: none; }
 .sec-bar { width: 4px; height: 17px; border-radius: 99px; background: var(--brand); }
 
 .muted { color: var(--text-faint); }
@@ -576,6 +589,9 @@ p { margin: 0 0 0; }
   /* la section n'est plus une boîte : un titre souligné suffit */
   .card { border: 0 !important; padding: 0 !important; background: transparent !important; }
   .sec-head { border-bottom: 1.2pt solid #d5dae2; padding-bottom: 4pt; margin-bottom: 8pt; }
+  .sec-head.is-collapsed { border-bottom: 1.2pt solid #d5dae2; padding-bottom: 4pt; margin-bottom: 8pt; }
+  .sec-body.is-collapsed { display: block !important; }
+  .sec-chev { display: none !important; }
   /* les cartes : trait continu, un peu plus épais qu'à l'écran pour tenir à toute échelle, mais plus clair */
   .step, .qbox {
     border: 1.2pt solid #dfe3ea !important;

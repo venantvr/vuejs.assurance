@@ -26,7 +26,10 @@ const quickRoles = computed(() => {
   return PARTY_ROLES.slice(0, 6).filter((r) => !taken.has(r.toLowerCase()))
 })
 
+const collapsed = computed(() => ui.isCollapsed('parties'))
+
 function add (role = '') {
+  ui.expandSection('parties')
   store.addParty({ role })
 }
 
@@ -52,9 +55,18 @@ async function copyAll () {
 
 <template>
   <section v-if="active" class="card card-pad" :class="{ 'print-hide': !parties.some((p) => !isEmpty(p)) }">
-    <div class="sec-head">
+    <div class="sec-head" :class="{ 'is-collapsed': collapsed }">
       <span class="sec-bar no-print" />
-      <h2>3. Parties &amp; coordonnées</h2>
+      <button
+        type="button"
+        class="sec-toggle"
+        :aria-expanded="!collapsed"
+        :title="collapsed ? 'Déplier les parties et coordonnées' : 'Replier les parties et coordonnées'"
+        @click="ui.toggleSection('parties')"
+      >
+        <span class="sec-chev no-print">{{ collapsed ? '▸' : '▾' }}</span>
+        <h2>3. Parties &amp; coordonnées</h2>
+      </button>
       <span class="badge no-print">{{ parties.length }} partie(s)</span>
       <span class="grow" />
       <div class="row no-print">
@@ -63,6 +75,7 @@ async function copyAll () {
       </div>
     </div>
 
+    <div class="sec-body" :class="{ 'is-collapsed': collapsed }">
     <div v-if="quickRoles.length" class="row no-print quick">
       <span class="xsmall muted">Ajouter :</span>
       <button v-for="role in quickRoles" :key="role" class="chip" @click="add(role)">＋ {{ role }}</button>
@@ -122,6 +135,7 @@ async function copyAll () {
       <b>Aucune partie renseignée</b>
       Maître d'ouvrage, maître d'œuvre, entreprises, assureurs, experts : nom, adresse, SIRET, n° de contrat et de
       sinistre — tout ce que l'assureur et l'expert redemanderont.
+    </div>
     </div>
   </section>
 </template>

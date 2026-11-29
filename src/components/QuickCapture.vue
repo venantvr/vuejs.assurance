@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
 import { parseQuickLine } from '@/lib/parse.js'
@@ -13,8 +13,11 @@ const line = ref('')
 const input = ref(null)
 
 const parsed = computed(() => parseQuickLine(line.value, store.categories))
+const collapsed = computed(() => ui.isCollapsed('capture'))
 
-function focus () {
+async function focus () {
+  ui.expandSection('capture')
+  await nextTick()
   input.value?.focus()
 }
 
@@ -34,14 +37,24 @@ defineExpose({ focus })
 
 <template>
   <section class="card card-pad no-print">
-    <div class="sec-head">
+    <div class="sec-head" :class="{ 'is-collapsed': collapsed }">
       <span class="sec-bar" />
-      <h2>2. Capture rapide</h2>
+      <button
+        type="button"
+        class="sec-toggle"
+        :aria-expanded="!collapsed"
+        :title="collapsed ? 'Déplier la capture rapide (/)' : 'Replier la capture rapide'"
+        @click="ui.toggleSection('capture')"
+      >
+        <span class="sec-chev">{{ collapsed ? '▸' : '▾' }}</span>
+        <h2>2. Capture rapide</h2>
+      </button>
       <span class="grow" />
       <button class="btn btn-sm" @click="ui.openDialog('presets')">📋 Étapes types</button>
       <button class="btn btn-sm btn-primary" @click="ui.openDrawer({})">＋ Étape détaillée <span class="xsmall faded">N</span></button>
     </div>
 
+    <div class="sec-body" :class="{ 'is-collapsed': collapsed }">
     <div class="capture">
       <input
         ref="input"
@@ -70,6 +83,7 @@ defineExpose({ focus })
       le montant (<code>285€</code>), la catégorie (<code>tech:</code>, <code>admin:</code>, <code>relance:</code>)
       et la pièce (<code>PJ Nom-du-fichier</code>) sont reconnus. Séparez acteur et pièce par <code>|</code>. Raccourci : <b>/</b>
     </p>
+    </div>
   </section>
 </template>
 

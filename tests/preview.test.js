@@ -255,4 +255,25 @@ describe('useUiStore preview state', () => {
     assert.equal(ui.closeTopLayer(), true)
     assert.equal(ui.drawerStep, null)
   })
+
+  it('replie les sections 1, 2, 3 et 5 par défaut et mémorise les changements dans les préférences', () => {
+    const ui = useUiStore()
+    assert.equal(ui.isCollapsed('summary'), true)
+    assert.equal(ui.isCollapsed('capture'), true)
+    assert.equal(ui.isCollapsed('parties'), true)
+    assert.equal(ui.isCollapsed('questions'), true)
+
+    ui.toggleSection('summary')
+    ui.expandSection('questions')
+    assert.equal(ui.isCollapsed('summary'), false)
+    assert.equal(ui.isCollapsed('questions'), false)
+
+    // Recharge du store : l'état mémorisé est conservé
+    setActivePinia(createPinia())
+    const ui2 = useUiStore()
+    assert.equal(ui2.isCollapsed('summary'), false)
+    assert.equal(ui2.isCollapsed('capture'), true)
+    assert.equal(ui2.isCollapsed('parties'), true)
+    assert.equal(ui2.isCollapsed('questions'), false)
+  })
 })

@@ -26,7 +26,10 @@ const globalQuestions = computed({
   }
 })
 
+const collapsed = computed(() => ui.isCollapsed('questions'))
+
 function addQuestion () {
+  ui.expandSection('questions')
   store.addGlobalQuestion()
   ui.toast('Question ajoutée — rédigez-la ci-dessous')
 }
@@ -44,14 +47,24 @@ function removeQuestion (id) {
 
 <template>
   <section v-if="active" class="card card-pad questions-panel" :class="{ 'print-hide': !hasPrintableQuestions }">
-    <div class="sec-head">
+    <div class="sec-head" :class="{ 'is-collapsed': collapsed }">
       <span class="sec-bar no-print violet" />
-      <h2>5. Questions</h2>
+      <button
+        type="button"
+        class="sec-toggle"
+        :aria-expanded="!collapsed"
+        :title="collapsed ? 'Déplier les questions' : 'Replier les questions'"
+        @click="ui.toggleSection('questions')"
+      >
+        <span class="sec-chev no-print">{{ collapsed ? '▸' : '▾' }}</span>
+        <h2>5. Questions</h2>
+      </button>
       <span class="badge no-print" :class="kpis.open ? 'badge-BLOCAGE' : 'badge-ok'">{{ kpis.open }} en attente</span>
       <span class="grow" />
       <button class="btn btn-sm no-print" @click="addQuestion">＋ Question générale</button>
     </div>
 
+    <div class="sec-body" :class="{ 'is-collapsed': collapsed }">
     <div v-if="stepQuestions.length" class="stack group">
       <div
         v-for="question in stepQuestions"
@@ -135,6 +148,7 @@ function removeQuestion (id) {
       <b>Aucune question en suspens</b>
       Isolez ici chaque point qui nécessite une position écrite de l'assureur : il les traitera plus vite
       qu'enfouis dans un mail.
+    </div>
     </div>
   </section>
 </template>

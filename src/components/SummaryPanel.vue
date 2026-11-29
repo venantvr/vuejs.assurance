@@ -14,20 +14,37 @@ const { kpis } = useTimeline()
 const META_KEYS = ['project', 'comment', 'ref', 'parties', 'insurer', 'deductible', 'object', 'status']
 const hasField = (key) => Boolean(active.value?.meta?.[key]?.trim())
 const hasAnyMeta = computed(() => META_KEYS.some(hasField))
+const collapsed = computed(() => ui.isCollapsed('summary'))
+
+function onToggleKpis () {
+  if (collapsed.value && !ui.showKpis) ui.expandSection('summary')
+  ui.toggleKpis()
+}
 </script>
 
 <template>
   <section v-if="active" class="card card-pad" :class="{ 'print-hide': !hasAnyMeta }">
-    <div class="sec-head">
+    <div class="sec-head" :class="{ 'is-collapsed': collapsed }">
       <span class="sec-bar no-print" />
-      <h2>1. Synthèse du dossier</h2>
+      <button
+        type="button"
+        class="sec-toggle"
+        :aria-expanded="!collapsed"
+        :title="collapsed ? 'Déplier la synthèse' : 'Replier la synthèse'"
+        @click="ui.toggleSection('summary')"
+      >
+        <span class="sec-chev no-print">{{ collapsed ? '▸' : '▾' }}</span>
+        <h2>1. Synthèse du dossier</h2>
+      </button>
+      <span v-if="collapsed && hasField('ref')" class="badge no-print">{{ active.meta.ref.split('\n')[0].slice(0, 42) }}</span>
       <span class="grow" />
       <span v-if="hasField('deductible')" class="badge">Franchise : {{ active.meta.deductible }}</span>
-      <button class="btn btn-sm no-print" :title="ui.showKpis ? 'Masquer les indicateurs' : 'Afficher les indicateurs'" @click="ui.toggleKpis()">
+      <button class="btn btn-sm no-print" :title="ui.showKpis ? 'Masquer les indicateurs' : 'Afficher les indicateurs'" @click="onToggleKpis">
         {{ ui.showKpis ? '▾' : '▸' }} Indicateurs
       </button>
     </div>
 
+    <div class="sec-body" :class="{ 'is-collapsed': collapsed }">
     <div class="grid-2 meta-grid">
       <label class="field full" :class="{ 'print-hide': !hasField('project') }">
         <span>Projet / opération</span>
@@ -99,6 +116,7 @@ const hasAnyMeta = computed(() => META_KEYS.some(hasField))
           {{ kpis.silenceDays === null ? 'aucun événement' : kpis.silenceDays >= 15 ? 'relance recommandée' : 'dossier actif' }}
         </div>
       </div>
+    </div>
     </div>
   </section>
 </template>
