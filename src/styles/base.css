@@ -210,11 +210,14 @@ select { cursor: pointer; }
 /* ---------- Badges ---------- */
 
 .badge {
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
   font-size: 11px; font-weight: 600; padding: 2.5px 8px;
-  border-radius: 99px; border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--text-soft); white-space: nowrap;
+  /* 12px = pilule sur une ligne (rayon plafonné à la demi-hauteur), coins arrondis sur plusieurs */
+  border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text-soft); white-space: normal; overflow-wrap: anywhere;
 }
+/* libellés courts qui ne doivent jamais se couper */
+.badge.nowrap, .topbar .badge { white-space: nowrap; }
 .badge-SINISTRE { background: var(--red-soft); color: var(--red); border-color: color-mix(in srgb, var(--red) 30%, transparent); }
 .badge-TECHNIQUE { background: var(--blue-soft); color: var(--blue); border-color: color-mix(in srgb, var(--blue) 30%, transparent); }
 .badge-ADMIN { background: var(--amber-soft); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 30%, transparent); }
