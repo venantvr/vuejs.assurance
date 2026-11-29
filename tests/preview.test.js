@@ -2,7 +2,7 @@ import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { installBrowserEnv } from './helpers/browser-env.js'
-import { drivePreviewLink, fetchDriveFile, fetchDriveMetadata } from '@/lib/gdrive.js'
+import { driveDocTypeFromUrl, drivePreviewLink, fetchDriveFile, fetchDriveMetadata, fetchDrivePublicProxy } from '@/lib/gdrive.js'
 import {
   canRenderBlobNatively,
   decodeHtmlBlob,
@@ -189,6 +189,42 @@ describe('fetchDriveMetadata & fetchDriveFile', () => {
       assert.equal(file.mimeType, 'application/pdf')
       assert.equal(file.size, 4200)
       assert.equal(calls.length, 2) // 1 meta + 1 media (pas de 2e appel meta)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('fetchDrivePublicProxy décode X-Drive-Mime, X-Drive-Filename et gère le code PRIVATE', async () => {
+    assert.equal(driveDocTypeFromUrl('https://docs.google.com/document/d/1DocId1234567890/edit'), 'document')
+    assert.equal(driveDocTypeFromUrl('https://drive.google.com/file/d/1FileId1234567890/view'), '')
+
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      assert.equal(String(url), '/api/drive-proxy?id=1HtmlFile1234567')
+      return new Response('<h1>OK</h1>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Drive-Mime': 'text/html',
+          'X-Drive-Filename': encodeURIComponent('Courrier été.html')
+        }
+      })
+    }
+    try {
+      const res = await fetchDrivePublicProxy('https://drive.google.com/file/d/1HtmlFile1234567/view')
+      assert.equal(res.ok, true)
+      assert.equal(res.mimeType, 'text/html')
+      assert.equal(res.name, 'Courrier été.html')
+      assert.equal(await res.blob.text(), '<h1>OK</h1>')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ code: 'PRIVATE', error: 'privé' }), { status: 403 })
+    try {
+      const res = await fetchDrivePublicProxy('https://drive.google.com/file/d/1PrivFile1234567/view')
+      assert.equal(res.ok, false)
+      assert.equal(res.code, 'PRIVATE')
     } finally {
       globalThis.fetch = origFetch
     }

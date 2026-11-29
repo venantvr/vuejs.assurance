@@ -1,6 +1,31 @@
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { handleDriveProxy } from './worker/index.js'
+
+/** Sert /api/drive-proxy aussi en développement local (`npm run dev`). */
+const devDriveProxy = {
+  name: 'dev-drive-proxy',
+  apply: 'serve',
+  configureServer (server) {
+    server.middlewares.use('/api/drive-proxy', async (req, res) => {
+      try {
+        const origin = `http://${req.headers.host || 'localhost'}`
+        const webReq = new Request(`${origin}/api/drive-proxy${req.url || ''}`, {
+          method: req.method,
+          headers: req.headers
+        })
+        const webRes = await handleDriveProxy(webReq)
+        res.statusCode = webRes.status
+        webRes.headers.forEach((v, k) => res.setHeader(k, v))
+        res.end(Buffer.from(await webRes.arrayBuffer()))
+      } catch (error) {
+        res.statusCode = 500
+        res.end(JSON.stringify({ error: error.message }))
+      }
+    })
+  }
+}
 
 /**
  * Le bundle produit est un IIFE : on retire `type="module" crossorigin` de la
@@ -17,7 +42,7 @@ const classicScriptTag = {
 
 export default defineConfig({
   base: './',
-  plugins: [vue(), classicScriptTag],
+  plugins: [vue(), devDriveProxy, classicScriptTag],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) }
   },

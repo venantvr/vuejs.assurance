@@ -24,6 +24,7 @@ import {
   drivePreviewLink,
   fetchDriveFile,
   fetchDriveMetadata,
+  fetchDrivePublicProxy,
   requestDriveToken
 } from '@/lib/gdrive.js'
 import {
@@ -60,6 +61,7 @@ const rotation = ref(0)
 const forceDriveEmbed = ref(false)
 const connectingDrive = ref(false)
 const mediaLoadFailed = ref(false)
+const isPrivateDriveFile = ref(false)
 
 let abortCtrl = null
 let loadSeq = 0
@@ -94,7 +96,9 @@ const subtitleParts = computed(() => {
   return parts.join(' · ')
 })
 
-const canToggleMode = computed(() => Boolean(driveId.value && !ui.driveTokenStale && canRenderBlobNatively(kind.value, meta.value?.size || 0)))
+const canToggleMode = computed(() =>
+  Boolean(driveId.value && !isPrivateDriveFile.value && (phase.value === 'native' || forceDriveEmbed.value))
+)
 const isTextKind = computed(() => ['text', 'json', 'csv', 'eml', 'markdown', 'html'].includes(kind.value))
 
 function cleanupBlob () {
@@ -129,84 +133,23 @@ function resetState () {
   zoom.value = 1
   rotation.value = 0
   mediaLoadFailed.value = false
+  isPrivateDriveFile.value = false
 }
 
-async function loadCurrent () {
-  const item = previewItem.value
-  if (!item?.attachment?.url) return
-  const seq = ++loadSeq
-  resetState()
-
-  const targetUrl = item.attachment.url
-  const id = driveIdFromUrl(targetUrl)
-
-  // 1. Lien hors Google Drive
-  if (!id) {
-    kind.value = previewKindFor('', item.attachment.name, targetUrl)
-    if (['image', 'pdf', 'video', 'audio'].includes(kind.value)) {
-      phase.value = 'direct'
-    } else {
-      phase.value = 'external'
-    }
-    return
-  }
-
-  // 2. Lien Google Drive sans jeton actif ou mode lecteur Drive forcé
-  if (ui.driveTokenStale || forceDriveEmbed.value) {
-    kind.value = previewKindFor('', item.attachment.name, targetUrl)
-    phase.value = 'drive-embed'
-    return
-  }
-
-  // 3. Lien Google Drive avec jeton lecture seule : métadonnées puis lecture directe
-  phase.value = 'loading'
-  abortCtrl = new AbortController()
-  const { signal } = abortCtrl
-
-  const metaRes = await fetchDriveMetadata(ui.driveToken, id, { signal })
-  if (seq !== loadSeq || metaRes.aborted) return
-
-  if (!metaRes.ok) {
-    if (metaRes.status === 401) {
-      ui.setDriveToken('')
-      notice.value = 'Jeton Drive expiré — affichage via le lecteur Google Drive.'
-    } else {
-      notice.value = `Lecture directe indisponible (${metaRes.error}) — affichage via le lecteur Google Drive.`
-    }
-    kind.value = previewKindFor('', item.attachment.name, targetUrl)
-    phase.value = 'drive-embed'
-    return
-  }
-
-  meta.value = metaRes
-  const detectedKind = previewKindFor(metaRes.mimeType, metaRes.name || item.attachment.name, targetUrl)
-  kind.value = detectedKind
-
-  if (!canRenderBlobNatively(detectedKind, metaRes.size)) {
-    notice.value = detectedKind === 'office'
-      ? 'Format bureautique ou spécifique affiché via le lecteur Google Drive.'
-      : (metaRes.size > 80 * 1024 * 1024
-          ? 'Fichier volumineux lu en streaming via le lecteur Google Drive.'
-          : 'Ce format est affiché via le lecteur Google Drive.')
-    phase.value = 'drive-embed'
-    return
-  }
-
-  const fileRes = await fetchDriveFile(ui.driveToken, id, { signal, meta: metaRes })
-  if (seq !== loadSeq || fileRes.aborted) return
-
-  if (!fileRes.ok) {
-    if (fileRes.status === 401) ui.setDriveToken('')
-    notice.value = `Lecture directe impossible (${fileRes.error}) — affichage via le lecteur Google Drive.`
-    phase.value = 'drive-embed'
-    return
-  }
-
+async function renderBlobResult (seq, fileRes, fallbackName, targetUrl) {
   rawBlob.value = fileRes.blob
   exportedPdf.value = Boolean(fileRes.exported)
   effectiveMime.value = fileRes.mimeType
-  const finalKind = previewKindFor(fileRes.mimeType, fileRes.name || item.attachment.name, targetUrl)
+  const finalKind = previewKindFor(fileRes.mimeType, fileRes.name || fallbackName, targetUrl)
   kind.value = finalKind
+
+  if (!canRenderBlobNatively(finalKind, fileRes.size || fileRes.blob?.size || 0)) {
+    notice.value = finalKind === 'office'
+      ? 'Format bureautique ou spécifique affiché via le lecteur Google Drive.'
+      : 'Ce format est affiché via le lecteur Google Drive.'
+    phase.value = 'drive-embed'
+    return
+  }
 
   if (finalKind === 'html') {
     const raw = await decodeHtmlBlob(fileRes.blob)
@@ -234,6 +177,102 @@ async function loadCurrent () {
 
   blobUrl.value = URL.createObjectURL(fileRes.blob)
   phase.value = 'native'
+}
+
+async function loadCurrent () {
+  const item = previewItem.value
+  if (!item?.attachment?.url) return
+  const seq = ++loadSeq
+  resetState()
+
+  const targetUrl = item.attachment.url
+  const id = driveIdFromUrl(targetUrl)
+
+  // 1. Lien hors Google Drive
+  if (!id) {
+    kind.value = previewKindFor('', item.attachment.name, targetUrl)
+    if (['image', 'pdf', 'video', 'audio'].includes(kind.value)) {
+      phase.value = 'direct'
+    } else {
+      phase.value = 'external'
+    }
+    return
+  }
+
+  // 2. Mode lecteur Google Drive demandé manuellement
+  if (forceDriveEmbed.value) {
+    kind.value = previewKindFor('', item.attachment.name, targetUrl)
+    phase.value = 'drive-embed'
+    return
+  }
+
+  phase.value = 'loading'
+  abortCtrl = new AbortController()
+  const { signal } = abortCtrl
+
+  // 3. Si le propriétaire a un jeton Drive actif, lecture directe par l'API Drive (gère privé + public)
+  if (!ui.driveTokenStale) {
+    const metaRes = await fetchDriveMetadata(ui.driveToken, id, { signal })
+    if (seq !== loadSeq || metaRes.aborted) return
+
+    if (metaRes.ok) {
+      meta.value = metaRes
+      const detectedKind = previewKindFor(metaRes.mimeType, metaRes.name || item.attachment.name, targetUrl)
+      kind.value = detectedKind
+      if (!canRenderBlobNatively(detectedKind, metaRes.size)) {
+        notice.value = detectedKind === 'office'
+          ? 'Format bureautique ou spécifique affiché via le lecteur Google Drive.'
+          : (metaRes.size > 80 * 1024 * 1024
+              ? 'Fichier volumineux lu en streaming via le lecteur Google Drive.'
+              : 'Ce format est affiché via le lecteur Google Drive.')
+        phase.value = 'drive-embed'
+        return
+      }
+      const fileRes = await fetchDriveFile(ui.driveToken, id, { signal, meta: metaRes })
+      if (seq !== loadSeq || fileRes.aborted) return
+      if (fileRes.ok) {
+        await renderBlobResult(seq, fileRes, item.attachment.name, targetUrl)
+        return
+      }
+      if (fileRes.status === 401) ui.setDriveToken('')
+    } else if (metaRes.status === 401) {
+      ui.setDriveToken('')
+    }
+  }
+
+  // 4. Lecture sans compte Google via /api/drive-proxy (fichiers Drive partagés par lien)
+  const proxyRes = await fetchDrivePublicProxy(targetUrl, { signal })
+  if (seq !== loadSeq || proxyRes.aborted) return
+
+  if (proxyRes.ok) {
+    meta.value = { name: proxyRes.name, mimeType: proxyRes.mimeType, size: proxyRes.size }
+    await renderBlobResult(seq, proxyRes, item.attachment.name, targetUrl)
+    return
+  }
+
+  // 5. Repli si le fichier est privé, introuvable ou hors serveur web (file://)
+  kind.value = previewKindFor('', item.attachment.name, targetUrl)
+  if (proxyRes.code === 'PRIVATE') {
+    isPrivateDriveFile.value = true
+    const msg = 'Ce fichier Google Drive est en accès restreint (privé). Partagez-le en « Tous les utilisateurs disposant du lien — Lecteur » pour l’afficher sans compte Google.'
+    if (kind.value === 'html') {
+      errorMsg.value = msg
+      phase.value = 'external'
+    } else {
+      notice.value = msg
+      phase.value = 'drive-embed'
+    }
+    return
+  }
+  if (proxyRes.code === 'NOT_FOUND') {
+    errorMsg.value = proxyRes.error
+    phase.value = 'external'
+    return
+  }
+  if (proxyRes.code === 'TOO_LARGE') {
+    notice.value = `${proxyRes.error} — affichage via le lecteur Google Drive.`
+  }
+  phase.value = 'drive-embed'
 }
 
 watch(previewItem, () => {
@@ -383,23 +422,14 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div v-else-if="phase === 'drive-embed' && (notice || ui.driveTokenStale)" class="preview-bar preview-bar-info">
-        <span class="xsmall muted grow">
-          <template v-if="notice">{{ notice }}</template>
-          <template v-else-if="kind === 'html'">
-            Le lecteur Google Drive affiche les fichiers HTML en code source — connectez Drive en lecture seule pour afficher la page interprétée.
-          </template>
-          <template v-else>
-            Aperçu via le lecteur Google Drive — si une page de connexion apparaît (cookies tiers bloqués),
-            connectez Drive en lecture seule pour afficher le fichier directement.
-          </template>
-        </span>
+      <div v-else-if="phase === 'drive-embed' && notice" class="preview-bar preview-bar-info">
+        <span class="xsmall muted grow">{{ notice }}</span>
         <button
-          v-if="ui.driveTokenStale && ui.driveClientId"
+          v-if="isPrivateDriveFile && ui.driveTokenStale && ui.driveClientId"
           class="btn btn-sm btn-primary"
           :disabled="connectingDrive"
           @click="connectDriveDirect"
-        >{{ connectingDrive ? 'Connexion…' : '🔐 Lecture directe' }}</button>
+        >{{ connectingDrive ? 'Connexion…' : '🔐 Connecter mon Drive' }}</button>
       </div>
 
       <!-- Corps d'affichage -->
@@ -517,14 +547,23 @@ onBeforeUnmount(() => {
         <!-- Repli externe ou média illisible -->
         <div v-else class="preview-state">
           <b>{{ mediaLoadFailed ? 'Impossible de charger cet aperçu directement' : 'Aperçu intégré non disponible pour ce lien' }}</b>
-          <p class="small muted fallback-url mono">{{ url }}</p>
-          <p v-if="errorMsg" class="small muted">{{ errorMsg }}</p>
-          <a
-            class="btn btn-primary link-as-btn"
-            :href="url"
-            target="_blank"
-            rel="noopener noreferrer"
-          >↗ Ouvrir dans un nouvel onglet</a>
+          <p v-if="errorMsg" class="small muted fallback-url">{{ errorMsg }}</p>
+          <p class="xsmall muted fallback-url mono">{{ url }}</p>
+          <div class="row">
+            <button
+              v-if="isPrivateDriveFile && ui.driveTokenStale && ui.driveClientId"
+              class="btn btn-primary"
+              :disabled="connectingDrive"
+              @click="connectDriveDirect"
+            >{{ connectingDrive ? 'Connexion…' : '🔐 Connecter mon Drive' }}</button>
+            <a
+              class="btn link-as-btn"
+              :class="{ 'btn-primary': !(isPrivateDriveFile && ui.driveTokenStale && ui.driveClientId) }"
+              :href="url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >↗ Ouvrir dans un nouvel onglet</a>
+          </div>
         </div>
       </div>
     </div>

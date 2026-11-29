@@ -153,6 +153,12 @@ export function driveIdFromUrl (url) {
   return match ? match[1] : ''
 }
 
+/** Type de document Google natif déduit de son URL ('document' | 'spreadsheets' | 'presentation' | ''). */
+export function driveDocTypeFromUrl (url) {
+  const match = String(url || '').match(/\/(document|spreadsheets|presentation)\/d\/[A-Za-z0-9_-]{10,}/)
+  return match ? match[1] : ''
+}
+
 /**
  * URL d'aperçu intégrable (iframe) Google Drive / Docs / Sheets / Slides.
  * Retourne '' si l'URL n'est pas un lien Drive reconnu.
@@ -393,5 +399,67 @@ export async function fetchDriveFile (token, fileId, { signal, meta: preloadedMe
   } catch (error) {
     if (error?.name === 'AbortError') return { ok: false, aborted: true, error: 'annulé' }
     return { ok: false, error: 'téléchargement interrompu' }
+  }
+}
+
+/**
+ * Récupère un fichier Google Drive partagé par lien public via le proxy même-origine
+ * (`/api/drive-proxy`) : fonctionne sans compte Google ni jeton OAuth.
+ * Retourne { ok, blob, name, mimeType, size, exported } ou { ok: false, status, code, error }.
+ */
+export async function fetchDrivePublicProxy (url, { signal } = {}) {
+  if (typeof location !== 'undefined' && !/^https?:$/.test(location.protocol)) {
+    return { ok: false, code: 'UNAVAILABLE', error: 'proxy indisponible hors serveur web' }
+  }
+  const id = driveIdFromUrl(url)
+  if (!id) return { ok: false, code: 'INVALID', error: 'lien Google Drive non reconnu' }
+
+  const docType = driveDocTypeFromUrl(url)
+  const params = new URLSearchParams({ id })
+  if (docType) params.set('type', docType)
+
+  let res
+  try {
+    res = await fetch(`/api/drive-proxy?${params}`, { signal })
+  } catch (error) {
+    if (error?.name === 'AbortError') return { ok: false, aborted: true, error: 'annulé' }
+    return { ok: false, code: 'NETWORK', error: 'serveur injoignable' }
+  }
+
+  if (!res.ok) {
+    let payload = {}
+    try { payload = await res.json() } catch { /* ignore */ }
+    return {
+      ok: false,
+      status: res.status,
+      code: payload.code || (res.status === 404 ? 'UNAVAILABLE' : 'ERROR'),
+      error: payload.error || `HTTP ${res.status}`
+    }
+  }
+
+  const mimeType = (res.headers.get('X-Drive-Mime') || '').trim()
+  let name = ''
+  const rawName = res.headers.get('X-Drive-Filename') || ''
+  if (rawName) {
+    try { name = decodeURIComponent(rawName) } catch { name = rawName }
+  }
+  const exported = res.headers.get('X-Drive-Exported') === '1'
+  const headerSize = Number(res.headers.get('X-Drive-Size') || 0)
+
+  let rawBlob
+  try {
+    rawBlob = await res.blob()
+  } catch (error) {
+    if (error?.name === 'AbortError') return { ok: false, aborted: true, error: 'annulé' }
+    return { ok: false, code: 'NETWORK', error: 'lecture interrompue' }
+  }
+  const blob = mimeType ? new Blob([rawBlob], { type: mimeType }) : rawBlob
+  return {
+    ok: true,
+    blob,
+    name,
+    mimeType,
+    size: headerSize || blob.size || 0,
+    exported
   }
 }

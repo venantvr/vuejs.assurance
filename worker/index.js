@@ -33,6 +33,10 @@ const MAX_BODY = 5 * 1024 * 1024 // 5 Mo d'enveloppe chiffrée
 const MAX_DELETE_BODY = 64 * 1024
 // Limite basse pour rester sous le plafond de 50 sous-requêtes du plan Workers Free.
 const MAX_DELETE_BATCH = 40
+const MAX_PROXY_BYTES = 50 * 1024 * 1024 // 50 Mo max pour l'aperçu d'un fichier Drive public
+const MAX_INTERSTITIAL_BYTES = 256 * 1024
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{10,120}$/
+const DOC_TYPES = new Set(['document', 'spreadsheets', 'presentation'])
 
 const JSON_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -197,10 +201,130 @@ async function handleSync (request, env) {
   return json(405, { error: 'Méthode non autorisée' })
 }
 
+/** Extrait le nom de fichier d'un en-tête Content-Disposition (RFC 5987 + classique). */
+function filenameFromDisposition (header) {
+  const value = String(header || '')
+  const star = value.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)/)
+  if (star) {
+    try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, '')) } catch { /* ignore */ }
+  }
+  const plain = value.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/)
+  if (plain) return (plain[1] || plain[2] || '').trim()
+  return ''
+}
+
+function isAccountsUrl (rawUrl) {
+  try { return new URL(rawUrl).hostname === 'accounts.google.com' } catch { return false }
+}
+
+/**
+ * Proxy lecture seule pour les fichiers Google Drive partagés par lien public
+ * (« Tous les utilisateurs disposant du lien — Lecteur »).
+ *
+ * Permet au navigateur de récupérer le fichier sans compte Google ni CORS, afin
+ * d'interpréter directement les pages HTML, PDF, images, CSV, .eml… dans la
+ * popup d'aperçu. La réponse est toujours servie en `application/octet-stream`
+ * avec `Content-Security-Policy: sandbox` (aucun risque XSS sur le domaine).
+ */
+export async function handleDriveProxy (request) {
+  if (request.method !== 'GET') return json(405, { error: 'Méthode non autorisée' })
+
+  const reqUrl = new URL(request.url)
+  const fetchSite = request.headers.get('Sec-Fetch-Site')
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return json(403, { error: 'Requête cross-site refusée' })
+  }
+  const origin = request.headers.get('Origin')
+  if (origin && origin !== reqUrl.origin) {
+    return json(403, { error: 'Origine non autorisée' })
+  }
+
+  const id = reqUrl.searchParams.get('id') || ''
+  if (!DRIVE_ID_RE.test(id)) return json(400, { error: 'Identifiant Google Drive invalide' })
+
+  const docType = reqUrl.searchParams.get('type') || ''
+  if (docType && !DOC_TYPES.has(docType)) return json(400, { error: 'Type de document Google invalide' })
+
+  const upstreamUrl = docType
+    ? `https://docs.google.com/${docType}/d/${encodeURIComponent(id)}/export?format=pdf`
+    : `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`
+
+  let upstream
+  try {
+    upstream = await fetch(upstreamUrl, { redirect: 'follow' })
+  } catch {
+    return json(502, { error: 'Google Drive injoignable' })
+  }
+
+  if (isAccountsUrl(upstream.url)) {
+    return json(403, { error: 'Ce fichier Google Drive est privé (partagez-le en « Tous les utilisateurs disposant du lien — Lecteur »)', code: 'PRIVATE' })
+  }
+  if (!upstream.ok) {
+    if (upstream.status === 404) return json(404, { error: 'Fichier Google Drive introuvable ou supprimé', code: 'NOT_FOUND' })
+    if (upstream.status === 401 || upstream.status === 403) {
+      return json(403, { error: 'Ce fichier Google Drive est privé ou accès refusé', code: 'PRIVATE' })
+    }
+    return json(502, { error: `Google Drive a répondu HTTP ${upstream.status}` })
+  }
+
+  let disposition = upstream.headers.get('Content-Disposition') || ''
+  let mime = (upstream.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase()
+
+  // Sans Content-Disposition en text/html : soit page de confirmation antivirus Drive, soit écran d'accès/connexion.
+  if (!disposition && mime === 'text/html') {
+    const cl = Number(upstream.headers.get('Content-Length') || 0)
+    if (cl > MAX_INTERSTITIAL_BYTES) {
+      return json(403, { error: 'Fichier non accessible publiquement par lien', code: 'PRIVATE' })
+    }
+    const html = await upstream.text()
+    if (!docType && html.includes('id="download-form"') && html.includes('drive.usercontent.google.com/download')) {
+      const uuid = html.match(/name="uuid"\s+value="([^"]+)"/)?.[1] || ''
+      const confirmUrl = new URL('https://drive.usercontent.google.com/download')
+      confirmUrl.searchParams.set('id', id)
+      confirmUrl.searchParams.set('export', 'download')
+      confirmUrl.searchParams.set('confirm', 't')
+      if (uuid) confirmUrl.searchParams.set('uuid', uuid)
+      try {
+        upstream = await fetch(confirmUrl.toString(), { redirect: 'follow' })
+      } catch {
+        return json(502, { error: 'Google Drive injoignable' })
+      }
+      if (!upstream.ok || isAccountsUrl(upstream.url)) {
+        return json(403, { error: 'Ce fichier Google Drive est privé ou non téléchargeable', code: 'PRIVATE' })
+      }
+      disposition = upstream.headers.get('Content-Disposition') || ''
+      mime = (upstream.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase()
+    } else {
+      return json(403, { error: 'Ce fichier Google Drive est privé (partagez-le en « Tous les utilisateurs disposant du lien — Lecteur »)', code: 'PRIVATE' })
+    }
+  }
+
+  const size = Number(upstream.headers.get('Content-Length') || 0)
+  if (size > MAX_PROXY_BYTES) {
+    try { await upstream.body?.cancel() } catch { /* ignore */ }
+    return json(413, { error: `Fichier trop volumineux pour l'aperçu direct (${Math.round(size / 1048576)} Mo)`, code: 'TOO_LARGE' })
+  }
+
+  const filename = filenameFromDisposition(disposition)
+  const headers = new Headers({
+    'Content-Type': 'application/octet-stream',
+    'Content-Security-Policy': 'sandbox',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, max-age=300',
+    'X-Drive-Mime': docType ? 'application/pdf' : (mime || 'application/octet-stream')
+  })
+  if (filename) headers.set('X-Drive-Filename', encodeURIComponent(filename))
+  if (size > 0) headers.set('X-Drive-Size', String(size))
+  if (docType) headers.set('X-Drive-Exported', '1')
+
+  return new Response(upstream.body, { status: 200, headers })
+}
+
 export default {
   async fetch (request, env) {
     const url = new URL(request.url)
     if (url.pathname === '/api/sync') return handleSync(request, env)
+    if (url.pathname === '/api/drive-proxy') return handleDriveProxy(request)
     if (url.pathname.startsWith('/api/')) return json(404, { error: 'Inconnu' })
     // Hors /api : laisse la main aux assets statiques (SPA).
     return env.ASSETS ? env.ASSETS.fetch(request) : json(404, { error: 'Inconnu' })

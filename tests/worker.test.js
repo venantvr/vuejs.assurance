@@ -146,3 +146,116 @@ describe('worker /api/sync', () => {
     assert.equal(data.has('sync:rev:3'), false)
   })
 })
+
+describe('worker /api/drive-proxy', () => {
+  it('valide méthode, origine, identifiant et type', async () => {
+    const r405 = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1234567890ab', { method: 'POST' }), {})
+    assert.equal(r405.status, 405)
+
+    const r403 = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1234567890ab', {
+      headers: { 'Sec-Fetch-Site': 'cross-site' }
+    }), {})
+    assert.equal(r403.status, 403)
+
+    const r400Id = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=court'), {})
+    assert.equal(r400Id.status, 400)
+
+    const r400Type = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1234567890ab&type=evil'), {})
+    assert.equal(r400Type.status, 400)
+  })
+
+  it('relaie un fichier HTML public en octet-stream sandboxé avec vrai MIME et nom UTF-8', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      assert.equal(String(url), 'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMn')
+      const res = new Response('<html><body><h1>Courrier</h1></body></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Disposition': "attachment;filename=\"courrier.html\";filename*=UTF-8''D%C3%A9g%C3%A2t.html"
+        }
+      })
+      Object.defineProperty(res, 'url', { value: 'https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMn' })
+      return res
+    }
+    try {
+      const r = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1AbCdEfGhIjKlMn'), {})
+      assert.equal(r.status, 200)
+      assert.equal(r.headers.get('Content-Type'), 'application/octet-stream')
+      assert.equal(r.headers.get('Content-Security-Policy'), 'sandbox')
+      assert.equal(r.headers.get('X-Drive-Mime'), 'text/html')
+      assert.equal(decodeURIComponent(r.headers.get('X-Drive-Filename')), 'Dégât.html')
+      assert.match(await r.text(), /<h1>Courrier<\/h1>/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('suit la confirmation antivirus Drive puis renvoie le fichier', async () => {
+    const origFetch = globalThis.fetch
+    const calls = []
+    globalThis.fetch = async (url) => {
+      calls.push(String(url))
+      if (calls.length === 1) {
+        const html = '<form id="download-form" action="https://drive.usercontent.google.com/download"><input name="uuid" value="u-42"></form>'
+        const res = new Response(html, { status: 200, headers: { 'Content-Type': 'text/html' } })
+        Object.defineProperty(res, 'url', { value: 'https://drive.usercontent.google.com/download?id=1BigFileId12345' })
+        return res
+      }
+      const res = new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment;filename="rapport.pdf"' }
+      })
+      Object.defineProperty(res, 'url', { value: String(url) })
+      return res
+    }
+    try {
+      const r = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1BigFileId12345'), {})
+      assert.equal(r.status, 200)
+      assert.equal(calls.length, 2)
+      assert.match(calls[1], /confirm=t/)
+      assert.match(calls[1], /uuid=u-42/)
+      assert.equal(r.headers.get('X-Drive-Mime'), 'application/pdf')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('signale PRIVATE si Google redirige vers accounts.google.com', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async () => {
+      const res = new Response('<html>Sign in</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+      Object.defineProperty(res, 'url', { value: 'https://accounts.google.com/ServiceLogin?continue=...' })
+      return res
+    }
+    try {
+      const r = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1PrivateFile1234'), {})
+      assert.equal(r.status, 403)
+      const body = await r.json()
+      assert.equal(body.code, 'PRIVATE')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('exporte un Google Doc public en PDF', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async (url) => {
+      assert.equal(String(url), 'https://docs.google.com/document/d/1DocPublic12345/export?format=pdf')
+      const res = new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment;filename="Lettre.pdf"' }
+      })
+      Object.defineProperty(res, 'url', { value: String(url) })
+      return res
+    }
+    try {
+      const r = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1DocPublic12345&type=document'), {})
+      assert.equal(r.status, 200)
+      assert.equal(r.headers.get('X-Drive-Mime'), 'application/pdf')
+      assert.equal(r.headers.get('X-Drive-Exported'), '1')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})
