@@ -1,5 +1,5 @@
 /** Formatage et helpers d'affichage. */
-import { todayISO } from './model.js'
+import { safeUrl, todayISO } from './model.js'
 import { loadPrefs, savePrefs } from './storage.js'
 
 export function formatDateFR (iso) {
@@ -80,4 +80,72 @@ export async function copyToClipboard (text) {
   try { ok = document.execCommand('copy') } catch { ok = false }
   document.body.removeChild(ta)
   return ok
+}
+
+/** Nom d'hôte court d'une URL (« appsheet.com »), utile quand un lien n'a pas de libellé. */
+export function urlHostLabel (rawUrl) {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '')
+  } catch {
+    return String(rawUrl || '')
+  }
+}
+
+/**
+ * Découpe un texte libre en segments texte / liens cliquables (sans HTML).
+ * Reconnaît les liens Markdown `[libellé](https://…)` ainsi que les URL
+ * `http(s)://…` collées directement, en laissant hors du lien la ponctuation
+ * finale (`.`, `,`, `;`, `)`, `]`, …).
+ */
+export function tokenizeTextLinks (text) {
+  const input = String(text ?? '')
+  if (!input) return []
+  const re = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"']+)/gi
+  const tokens = []
+  let lastIndex = 0
+  let match
+
+  while ((match = re.exec(input)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({ type: 'text', text: input.slice(lastIndex, match.index) })
+    }
+    if (match[1] && match[2]) {
+      const url = safeUrl(match[2])
+      if (url) tokens.push({ type: 'link', label: match[1].trim() || urlHostLabel(url), url })
+      else tokens.push({ type: 'text', text: match[0] })
+      lastIndex = re.lastIndex
+      continue
+    }
+    let rawUrl = match[3]
+    let trailing = ''
+    while (rawUrl.length) {
+      const last = rawUrl[rawUrl.length - 1]
+      if (/[.,;:!?]/.test(last)) {
+        trailing = last + trailing
+        rawUrl = rawUrl.slice(0, -1)
+        continue
+      }
+      if (last === ')' && (rawUrl.match(/\(/g)?.length || 0) < (rawUrl.match(/\)/g)?.length || 0)) {
+        trailing = last + trailing
+        rawUrl = rawUrl.slice(0, -1)
+        continue
+      }
+      if (last === ']' && (rawUrl.match(/\[/g)?.length || 0) < (rawUrl.match(/\]/g)?.length || 0)) {
+        trailing = last + trailing
+        rawUrl = rawUrl.slice(0, -1)
+        continue
+      }
+      break
+    }
+    const url = safeUrl(rawUrl)
+    if (url) tokens.push({ type: 'link', label: rawUrl, url })
+    else tokens.push({ type: 'text', text: rawUrl })
+    if (trailing) tokens.push({ type: 'text', text: trailing })
+    lastIndex = re.lastIndex
+  }
+
+  if (lastIndex < input.length) {
+    tokens.push({ type: 'text', text: input.slice(lastIndex) })
+  }
+  return tokens
 }

@@ -9,7 +9,7 @@ function csvCell (value) {
 }
 
 export function dossierToCsv (dossier) {
-  const header = ['Date', 'Heure', 'Catégorie', 'Fait', 'Acteur', 'Canal', 'Montant EUR', 'Impact', 'Code PJ', 'Nom PJ', 'Lien PJ', 'Téléchargement PJ', 'Question', 'Question résolue', 'Réponse']
+  const header = ['Date', 'Heure', 'Catégorie', 'Fait', 'Acteur', 'Canal', 'Montant EUR', 'Impact', 'Code PJ', 'Nom PJ', 'Lien PJ', 'Téléchargement PJ', 'Liens', 'Question', 'Question résolue', 'Réponse']
   const rows = [header.map(csvCell).join(';')]
   for (const step of [...dossier.steps].sort(byDate)) {
     rows.push([
@@ -25,6 +25,7 @@ export function dossierToCsv (dossier) {
       (step.attachments || []).map((a) => a.name).join(' ; '),
       (step.attachments || []).map((a) => a.url).filter(Boolean).join(' ; '),
       (step.attachments || []).map((a) => a.downloadUrl).filter(Boolean).join(' ; '),
+      (step.links || []).map((l) => (l.label ? `${l.label} (${l.url})` : l.url)).filter(Boolean).join(' ; '),
       step.question,
       step.question ? (step.questionResolved ? 'oui' : 'non') : '',
       step.questionAnswer
@@ -82,6 +83,8 @@ export function buildMail (dossier, { kind = 'SYNTHESE' } = {}) {
     if (Number.parseFloat(step.amount) > 0) details.push(`montant : ${formatCurrency(step.amount)}`)
     const codes = (step.attachments || []).map((a) => a.code).filter(Boolean)
     if (codes.length) details.push(codes.join(', '))
+    const linkLabels = (step.links || []).filter((l) => l.url).map((l) => (l.label ? `${l.label} : ${l.url}` : l.url))
+    if (linkLabels.length) details.push(linkLabels.join(' ; '))
     const suffix = details.length ? ` (${details.join(' ; ')})` : ''
     lines.push(`• ${formatDateFR(step.date)}${step.time ? ` à ${step.time}` : ''} — ${step.fact.replace(/\s+/g, ' ').trim()}${suffix}`)
   }

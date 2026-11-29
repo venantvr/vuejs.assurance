@@ -2,8 +2,9 @@ import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { installBrowserEnv } from './helpers/browser-env.js'
 import {
-  cloneDossier, createDossier, createParty, createQuestion, createStep, safeUrl
+  cloneDossier, createDossier, createLink, createParty, createQuestion, createStep, safeUrl
 } from '@/lib/model.js'
+import { tokenizeTextLinks, urlHostLabel } from '@/lib/format.js'
 import {
   CORRUPT_PREFIX, DB_KEY, emptyDb, listPreserved, loadDb, mergeDb, saveDb
 } from '@/lib/storage.js'
@@ -23,9 +24,13 @@ describe('model', () => {
     assert.equal(safeUrl(''), '')
   })
 
-  it('cloneDossier avec newIds régénère les identifiants des dossiers, étapes, pièces, parties et questions', () => {
+  it('cloneDossier avec newIds régénère les identifiants des dossiers, étapes, pièces, liens, parties et questions', () => {
     const orig = createDossier('Orig')
-    orig.steps.push(createStep({ fact: 'Fait', attachments: [{ code: 'PJ-01', name: 'Facture' }] }))
+    orig.steps.push(createStep({
+      fact: 'Fait',
+      attachments: [{ code: 'PJ-01', name: 'Facture' }],
+      links: [createLink({ label: 'AppSheet', url: 'https://www.appsheet.com/start/abc' })]
+    }))
     orig.parties.push(createParty({ role: 'Assuré', name: 'Martin' }))
     orig.globalQuestions.push(createQuestion({ text: 'Question ?' }))
 
@@ -34,8 +39,27 @@ describe('model', () => {
     assert.notEqual(copy.id, orig.id)
     assert.notEqual(copy.steps[0].id, orig.steps[0].id)
     assert.notEqual(copy.steps[0].attachments[0].id, orig.steps[0].attachments[0].id)
+    assert.notEqual(copy.steps[0].links[0].id, orig.steps[0].links[0].id)
+    assert.equal(copy.steps[0].links[0].url, 'https://www.appsheet.com/start/abc')
     assert.notEqual(copy.parties[0].id, orig.parties[0].id)
     assert.notEqual(copy.globalQuestions[0].id, orig.globalQuestions[0].id)
+  })
+
+  it('tokenizeTextLinks détecte URLs brutes, ponctuation finale et liens Markdown', () => {
+    const tokens = tokenizeTextLinks(
+      'Voir https://www.appsheet.com/start/63e3c2ac. Ou [Portail](https://assureur.fr/dossier) et (https://ex.test/a(b)).'
+    )
+    assert.deepEqual(tokens, [
+      { type: 'text', text: 'Voir ' },
+      { type: 'link', label: 'https://www.appsheet.com/start/63e3c2ac', url: 'https://www.appsheet.com/start/63e3c2ac' },
+      { type: 'text', text: '.' },
+      { type: 'text', text: ' Ou ' },
+      { type: 'link', label: 'Portail', url: 'https://assureur.fr/dossier' },
+      { type: 'text', text: ' et (' },
+      { type: 'link', label: 'https://ex.test/a(b)', url: 'https://ex.test/a(b)' },
+      { type: 'text', text: ').' }
+    ])
+    assert.equal(urlHostLabel('https://www.appsheet.com/start/63e3c2ac'), 'appsheet.com')
   })
 })
 

@@ -2,9 +2,11 @@
 import { computed } from 'vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
-import { formatCurrency, formatDateFR, pjFilename } from '@/lib/format.js'
+import { formatCurrency, formatDateFR, pjFilename, urlHostLabel } from '@/lib/format.js'
 import { channelOf } from '@/lib/model.js'
+import { driveIdFromUrl } from '@/lib/gdrive.js'
 import { isModifiedClick } from '@/lib/preview.js'
+import LinkifiedText from './LinkifiedText.vue'
 
 const props = defineProps({
   step: { type: Object, required: true },
@@ -18,6 +20,7 @@ const ui = useUiStore()
 const category = computed(() => store.category(props.step.category))
 const amount = computed(() => Number.parseFloat(props.step.amount) || 0)
 const attachments = computed(() => props.step.attachments || [])
+const links = computed(() => (props.step.links || []).filter((l) => l.url))
 const channel = computed(() => channelOf(props.step.channel))
 const hasOpenQuestion = computed(() => Boolean(props.step.question?.trim()) && !props.step.questionResolved)
 
@@ -27,6 +30,12 @@ function onPreviewClick (event, att) {
   const linked = attachments.value.filter((a) => a.url).map((a) => ({ attachment: a, step: props.step }))
   const index = Math.max(0, linked.findIndex((item) => item.attachment.id === att.id))
   ui.openPreview(att, { step: props.step, list: linked, index })
+}
+
+function onStepLinkClick (event, link) {
+  if (!driveIdFromUrl(link.url) || isModifiedClick(event)) return
+  event.preventDefault()
+  ui.openPreview({ id: link.id, code: '', name: link.label || urlHostLabel(link.url), url: link.url }, { step: props.step })
 }
 </script>
 
@@ -57,9 +66,9 @@ function onPreviewClick (event, att) {
       </span>
     </div>
 
-    <p class="step-fact">{{ step.fact }}</p>
+    <p class="step-fact"><LinkifiedText :text="step.fact" :step="step" /></p>
 
-    <div class="step-foot" :class="{ 'print-hide': !step.impact && !attachments.length }">
+    <div class="step-foot" :class="{ 'print-hide': !step.impact && !attachments.length && !links.length }">
       <span v-if="step.impact" class="badge">⇢ {{ step.impact }}</span>
       <span v-for="att in attachments" :key="att.id" class="pj-group">
         <button
@@ -85,7 +94,17 @@ function onPreviewClick (event, att) {
           :title="`Télécharger ${att.name || 'la pièce'}`"
         >⬇</a>
       </span>
-      <span v-if="!attachments.length" class="badge badge-warn no-print">Aucune preuve rattachée</span>
+      <a
+        v-for="link in links"
+        :key="link.id"
+        class="link-tag"
+        :href="link.url"
+        target="_blank"
+        rel="noopener noreferrer"
+        :title="link.url"
+        @click="onStepLinkClick($event, link)"
+      >🌐 {{ link.label || urlHostLabel(link.url) }} ↗</a>
+      <span v-if="!attachments.length && !links.length" class="badge badge-warn no-print">Aucune preuve rattachée</span>
     </div>
 
     <div v-if="step.question" class="qbox" :class="{ done: step.questionResolved }">
@@ -99,7 +118,7 @@ function onPreviewClick (event, att) {
         </button>
         <button class="btn btn-sm btn-ghost btn-danger no-print" title="Supprimer la question (l'étape est conservée)" @click="emit('remove-question')">🗑</button>
       </div>
-      <p class="q-text">{{ step.question }}</p>
+      <p class="q-text"><LinkifiedText :text="step.question" :step="step" /></p>
       <input
         class="input-flat answer"
         :value="step.questionAnswer"

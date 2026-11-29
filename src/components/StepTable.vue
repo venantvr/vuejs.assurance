@@ -2,9 +2,11 @@
 import { computed } from 'vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
-import { formatCurrency, formatDateFR } from '@/lib/format.js'
+import { formatCurrency, formatDateFR, urlHostLabel } from '@/lib/format.js'
 import { actorsLabel, channelOf } from '@/lib/model.js'
+import { driveIdFromUrl } from '@/lib/gdrive.js'
 import { isModifiedClick } from '@/lib/preview.js'
+import LinkifiedText from './LinkifiedText.vue'
 
 const props = defineProps({ steps: { type: Array, required: true } })
 const store = useDossiersStore()
@@ -19,6 +21,12 @@ function onPreviewClick (event, step, att) {
   const linked = (step.attachments || []).filter((a) => a.url).map((a) => ({ attachment: a, step }))
   const index = Math.max(0, linked.findIndex((item) => item.attachment.id === att.id))
   ui.openPreview(att, { step, list: linked, index })
+}
+
+function onStepLinkClick (event, step, link) {
+  if (!driveIdFromUrl(link.url) || isModifiedClick(event)) return
+  event.preventDefault()
+  ui.openPreview({ id: link.id, code: '', name: link.label || urlHostLabel(link.url), url: link.url }, { step })
 }
 </script>
 
@@ -42,16 +50,16 @@ function onPreviewClick (event, step, att) {
             </span>
           </td>
           <td class="fact">
-            {{ step.fact }}
-            <div v-if="step.question && !step.questionResolved" class="xsmall pending no-print">● {{ step.question }}</div>
+            <LinkifiedText :text="step.fact" :step="step" />
+            <div v-if="step.question && !step.questionResolved" class="xsmall pending no-print">● <LinkifiedText :text="step.question" :step="step" /></div>
           </td>
           <td>{{ actorsLabel(step) }}</td>
           <td class="nowrap">{{ channelOf(step.channel) ? `${channelOf(step.channel).icon} ${channelOf(step.channel).short}` : '—' }}</td>
           <td class="num">{{ Number.parseFloat(step.amount) ? formatCurrency(step.amount) : '—' }}</td>
           <td>{{ step.impact }}</td>
           <td class="nowrap">
-            <template v-if="(step.attachments || []).length">
-              <template v-for="(att, idx) in step.attachments" :key="att.id">
+            <template v-if="(step.attachments || []).length || (step.links || []).length">
+              <template v-for="(att, idx) in (step.attachments || [])" :key="att.id">
                 <template v-if="idx > 0">, </template>
                 <a
                   v-if="att.url"
@@ -62,6 +70,17 @@ function onPreviewClick (event, step, att) {
                   @click="onPreviewClick($event, step, att)"
                 >{{ att.code || 'PJ' }}</a>
                 <span v-else>{{ att.code || 'PJ' }}</span>
+              </template>
+              <template v-if="(step.attachments || []).length && (step.links || []).length"> · </template>
+              <template v-for="(link, lidx) in (step.links || [])" :key="link.id">
+                <template v-if="lidx > 0">, </template>
+                <a
+                  :href="link.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="link.url"
+                  @click="onStepLinkClick($event, step, link)"
+                >🌐 {{ link.label || urlHostLabel(link.url) }}</a>
               </template>
             </template>
             <template v-else>—</template>

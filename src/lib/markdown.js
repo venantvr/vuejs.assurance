@@ -68,6 +68,11 @@ export function dossierToMarkdown (dossier, { categoryOf = null, pieceFiles = ne
       if (!local && !a.url) parts.push('_(sans fichier ni lien)_')
       out.push(`- 📎 ${parts.join(' · ')}`)
     }
+    for (const l of s.links || []) {
+      if (!l.url) continue
+      const label = esc(l.label || l.url)
+      out.push(`- 🔗 [${label}](${l.url})`)
+    }
     if (s.question?.trim()) {
       out.push(`- ${s.questionResolved ? '✅' : '❓'} Question : ${esc(s.question)}`)
       if (s.questionAnswer?.trim()) out.push(`  - Réponse : ${esc(s.questionAnswer)}`)

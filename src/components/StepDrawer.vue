@@ -3,9 +3,9 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
-import { CHANNELS, createAttachment, createStep, safeUrl } from '@/lib/model.js'
-import { copyToClipboard, pjFilename } from '@/lib/format.js'
-import { driveDownloadLink } from '@/lib/gdrive.js'
+import { CHANNELS, createAttachment, createLink, createStep, safeUrl } from '@/lib/model.js'
+import { copyToClipboard, pjFilename, urlHostLabel } from '@/lib/format.js'
+import { driveDownloadLink, driveIdFromUrl } from '@/lib/gdrive.js'
 import { isModifiedClick } from '@/lib/preview.js'
 import ActorPicker from './ActorPicker.vue'
 import DrivePicker from './DrivePicker.vue'
@@ -56,6 +56,15 @@ function save () {
   }
   // une ligne entièrement vide n'est pas une pièce
   form.value.attachments = form.value.attachments.filter((a) => a.code.trim() || a.name.trim() || a.url)
+  for (const link of form.value.links) {
+    if (link.url?.trim() && !safeUrl(link.url)) {
+      ui.toast(`Le lien « ${link.label || link.url} » doit être une URL http(s) valide`, { type: 'error' })
+      return
+    }
+    link.url = safeUrl(link.url)
+    link.label = String(link.label || '').trim()
+  }
+  form.value.links = form.value.links.filter((l) => l.url)
   if (isNew.value) {
     const { id, order, ...data } = form.value
     store.addStep(data)
@@ -70,6 +79,21 @@ function save () {
 function addAttachment () {
   form.value.attachments.push(createAttachment())
   driveFor.value = -1
+}
+
+function addLink () {
+  form.value.links.push(createLink())
+}
+
+function removeLink (index) {
+  form.value.links.splice(index, 1)
+}
+
+function onLinkPreviewClick (event, link) {
+  const url = safeUrl(link.url)
+  if (!url || !driveIdFromUrl(url) || isModifiedClick(event)) return
+  event.preventDefault()
+  ui.openPreview({ id: link.id, code: '', name: link.label || urlHostLabel(url), url }, { step: form.value })
 }
 
 function removeAttachment (index) {
@@ -181,7 +205,10 @@ function confirmRemove () {
             rows="4"
             placeholder="Ex : Intervention d'AquaFuite pour recherche de fuite par caméra thermique. Conclusion : fuite sur colonne montante encastrée (partie commune)."
           />
-          <span class="xsmall muted">Préférez « délai d'intervention de 6 jours » à « ils ont mis un temps interminable ».</span>
+          <span class="xsmall muted">
+            Préférez « délai d'intervention de 6 jours » à « ils ont mis un temps interminable ».
+            Les URL <code>https://…</code> et liens <code>[libellé](https://…)</code> sont cliquables.
+          </span>
         </label>
 
         <div class="field actors-field">
@@ -270,6 +297,39 @@ function confirmRemove () {
           </div>
         </div>
 
+        <div class="card card-pad sub-card">
+          <div class="row head-row">
+            <b class="small">🔗 Liens externes (URL)</b>
+            <span v-if="form.links.length" class="badge">{{ form.links.length }}</span>
+            <span class="grow" />
+            <button class="btn btn-sm" type="button" title="Ajouter un lien web (portail, AppSheet, suivi…)" @click="addLink">＋ Lien</button>
+          </div>
+
+          <p v-if="!form.links.length" class="xsmall muted">
+            Rattachez un lien web (portail assureur, tableau AppSheet, suivi en ligne…) avec un libellé libre, sans créer de numéro PJ.
+          </p>
+
+          <div v-for="(link, index) in form.links" :key="link.id" class="att-row">
+            <div class="link-head">
+              <input v-model="link.label" placeholder="Libellé (ex : Historique AppSheet)" :aria-label="`Libellé du lien ${index + 1}`">
+              <button class="btn btn-sm btn-ghost btn-danger att-del" type="button" title="Retirer ce lien" aria-label="Retirer ce lien" @click="removeLink(index)">✕</button>
+            </div>
+            <div class="att-link">
+              <input v-model="link.url" placeholder="https://…" :aria-label="`URL du lien ${index + 1}`">
+              <a
+                v-if="safeUrl(link.url)"
+                class="btn btn-sm btn-icon-sm"
+                :href="safeUrl(link.url)"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Ouvrir le lien"
+                aria-label="Ouvrir le lien"
+                @click="onLinkPreviewClick($event, link)"
+              >↗</a>
+            </div>
+          </div>
+        </div>
+
         <div class="card card-pad question-card">
           <b class="small">● Question liée à cette étape</b>
           <label class="field question-field">
@@ -307,6 +367,7 @@ function confirmRemove () {
 .att-row { border-top: 1px dashed var(--border); padding-top: 10px; margin-top: 10px; display: flex; flex-direction: column; gap: 7px; }
 .att-row:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
 .att-head { display: grid; grid-template-columns: 108px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.link-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
 .att-code-wrap { position: relative; }
 .att-code { width: 100%; padding-right: 30px; }
 .att-num {

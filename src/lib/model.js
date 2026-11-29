@@ -239,8 +239,29 @@ export function sanitizeAttachments (list, legacy = {}) {
 
 export const hasAttachments = (step) => (step?.attachments || []).length > 0
 
+/** Un lien externe rattaché à une étape : libellé (facultatif) + URL http(s). */
+export function createLink (overrides = {}) {
+  return {
+    id: uid('lnk'),
+    label: String(overrides.label ?? '').trim(),
+    url: safeUrl(overrides.url ?? '')
+  }
+}
+
+/** Normalise la liste des liens externes d'une étape. */
+export function sanitizeLinks (list) {
+  const out = []
+  for (const raw of Array.isArray(list) ? list : []) {
+    if (!raw || typeof raw !== 'object') continue
+    const link = createLink(raw)
+    if (raw.id) link.id = String(raw.id)
+    if (link.url) out.push(link)
+  }
+  return out
+}
+
 export function createStep (overrides = {}) {
-  const { pjCode, pjName, pjUrl, attachments, actor, ...rest } = overrides
+  const { pjCode, pjName, pjUrl, attachments, links, actor, ...rest } = overrides
   return {
     id: uid('step'),
     date: todayISO(),
@@ -252,13 +273,15 @@ export function createStep (overrides = {}) {
     amount: 0,
     impact: '',
     attachments: [],
+    links: [],
     question: '',
     questionResolved: false,
     questionAnswer: '',
     order: 0,
     ...rest,
     actors: splitActors(overrides.actors ?? actor ?? []),
-    attachments: sanitizeAttachments(attachments, { pjCode, pjName, pjUrl })
+    attachments: sanitizeAttachments(attachments, { pjCode, pjName, pjUrl }),
+    links: sanitizeLinks(links)
   }
 }
 
@@ -352,6 +375,7 @@ export function sanitizeDossier (raw, fallbackName = 'Dossier importé') {
       amount: Number.parseFloat(step.amount) || 0,
       impact: step.impact || '',
       attachments: step.attachments,
+      links: step.links,
       pjCode: step.pjCode,
       pjName: step.pjName,
       pjUrl: step.pjUrl,
@@ -383,6 +407,7 @@ export function cloneDossier (dossier, { newIds = true, name } = {}) {
     copy.steps.forEach((s) => {
       s.id = uid('step')
       s.attachments.forEach((a) => { a.id = uid('pj') })
+      s.links.forEach((l) => { l.id = uid('lnk') })
     })
     copy.parties.forEach((p) => { p.id = uid('party') })
     copy.globalQuestions.forEach((q) => { q.id = uid('gq') })
