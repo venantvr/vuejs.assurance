@@ -68,9 +68,14 @@ export function useFiles () {
           ui.toast('Aucun dossier reconnu dans ce fichier', { type: 'error' })
           return
         }
+        const added = result.count - (result.updated || 0)
+        const summary = [
+          result.updated && `${result.updated} dossier(s) mis à jour`,
+          added && `${added} dossier(s) importé(s)`
+        ].filter(Boolean).join(', ')
         ui.toast(mode === 'replace'
           ? 'Dossier courant remplacé par le contenu du fichier'
-          : `${result.count} dossier(s) importé(s) — Ctrl+Z pour annuler`)
+          : `${summary} — Ctrl+Z pour annuler`)
       } catch {
         ui.toast('Fichier illisible : JSON invalide', { type: 'error' })
       }

@@ -66,6 +66,10 @@ onMounted(() => {
 watch(() => externalEvents.value.length, () => {
   const last = externalEvents.value[externalEvents.value.length - 1]
   if (!last) return
+  if (last.kind === 'backups-trimmed') {
+    ui.toast('Stockage du navigateur plein : sauvegardes automatiques réduites pour enregistrer vos modifications', { type: 'error' })
+    return
+  }
   ui.toast(last.kind === 'merged'
     ? 'Modifications d’un autre onglet fusionnées — rien n’a été écrasé'
     : 'Données rechargées depuis un autre onglet')
@@ -127,6 +131,7 @@ function confirmDeleteDossier () {
       <b>⚠ Enregistrement impossible</b> — {{ saveError }}. Vos modifications ne sont conservées qu'en mémoire :
       téléchargez-les maintenant, puis libérez de l'espace (corbeille, sauvegardes) avant de fermer l'onglet.
       <button class="btn btn-sm btn-primary" @click="files.exportAll()">⬇ Télécharger tout maintenant</button>
+      <button class="btn btn-sm" @click="ui.openDialog('backups')">Sauvegardes…</button>
       <button class="btn btn-sm" @click="store.persistNow()">Réessayer</button>
     </div>
 

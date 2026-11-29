@@ -66,6 +66,32 @@ describe('useDossiersStore', () => {
     assert.equal(store.active.meta.status, 'Modifié dans l’onglet 2')
   })
 
+  it('réimporter un dossier existant le met à jour au lieu d’empiler une copie', () => {
+    const store = useDossiersStore()
+    store.init()
+    const src = createDossier('Sinistre')
+    store.importPayload({ dossier: src }, { mode: 'merge' })
+    const countAfterFirst = store.dossiers.length
+    const trashAfterFirst = store.trash.length
+
+    const v2 = JSON.parse(JSON.stringify(src))
+    v2.steps.push(createStep({ fact: 'Nouvelle étape' }))
+    const result = store.importPayload({ dossier: v2 }, { mode: 'merge' })
+    assert.equal(result.updated, 1)
+    assert.equal(store.dossiers.length, countAfterFirst)
+    assert.equal(store.trash.length, trashAfterFirst)
+    const current = store.dossiers.find((d) => d.id === src.id)
+    assert.ok(current.steps.some((s) => s.fact === 'Nouvelle étape'))
+
+    // Mode « remplacer le dossier courant » avec la même version : pas de copie à la corbeille
+    store.selectDossier(src.id)
+    store.importPayload({ dossier: v2 }, { mode: 'replace' })
+    assert.equal(store.trash.length, trashAfterFirst)
+    // …mais un autre dossier importé à sa place y laisse l'ancienne version
+    store.importPayload({ dossier: createDossier('Autre') }, { mode: 'replace' })
+    assert.equal(store.trash.length, trashAfterFirst + 1)
+  })
+
   it('importPayload en copie régénère les identifiants des parties et pièces jointes', () => {
     const store = useDossiersStore()
     store.init()

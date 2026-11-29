@@ -201,6 +201,8 @@ export function mergeDb (stored, local) {
 
 /* ----------------------------------------------------------------- écriture */
 
+const isQuotaError = (error) => error?.name === 'QuotaExceededError' || /quota/i.test(String(error?.message))
+
 function serialize (db, rev) {
   return JSON.stringify({
     version: 1,
@@ -236,11 +238,22 @@ export function saveDb (db, knownRev) {
   }
 
   const rev = (Number.isFinite(baseRev) ? baseRev : 0) + 1
+  const payload = serialize(toWrite, rev)
   try {
-    localStorage.setItem(DB_KEY, serialize(toWrite, rev))
+    localStorage.setItem(DB_KEY, payload)
   } catch (error) {
-    const quota = error?.name === 'QuotaExceededError' || /quota/i.test(String(error?.message))
-    return { ok: false, merged, db: toWrite, error: quota ? 'stockage du navigateur saturé' : String(error?.message || error) }
+    if (!isQuotaError(error)) return { ok: false, merged, db: toWrite, error: String(error?.message || error) }
+    // La base vivante passe avant les sauvegardes : on réduit l'anneau, puis on réessaie.
+    for (const keep of [3, 1, 0]) {
+      if (!trimBackups(keep)) continue
+      try {
+        localStorage.setItem(DB_KEY, payload)
+        return { ok: true, rev, merged, db: toWrite, backupsTrimmed: true }
+      } catch (retryError) {
+        if (!isQuotaError(retryError)) return { ok: false, merged, db: toWrite, error: String(retryError?.message || retryError) }
+      }
+    }
+    return { ok: false, merged, db: toWrite, error: 'stockage du navigateur saturé' }
   }
   return { ok: true, rev, merged, db: toWrite }
 }
@@ -278,6 +291,31 @@ export function rotateBackup (rawJson, { force = false, label = '' } = {}) {
       return true
     } catch { return false }
   }
+}
+
+/**
+ * Réduit l'anneau de sauvegardes à ses `keep` entrées les plus récentes (0 = le vider).
+ * Retourne true si de la place a été libérée.
+ */
+export function trimBackups (keep = 0) {
+  try {
+    if (keep <= 0) {
+      const had = localStorage.getItem(BACKUPS_KEY) !== null
+      localStorage.removeItem(BACKUPS_KEY)
+      return had
+    }
+    const backups = listBackups()
+    if (backups.length <= keep) return false
+    localStorage.setItem(BACKUPS_KEY, JSON.stringify(backups.slice(0, keep)))
+    return true
+  } catch {
+    try { localStorage.removeItem(BACKUPS_KEY); return true } catch { return false }
+  }
+}
+
+/** Vide l'anneau de sauvegardes automatiques. */
+export function clearBackups () {
+  return trimBackups(0)
 }
 
 /** Contenus illisibles mis de côté (clé + taille), pour information. */

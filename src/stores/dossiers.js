@@ -159,7 +159,12 @@ export const useDossiersStore = defineStore('dossiers', () => {
         clearHistory()
         externalEvents.value = [...externalEvents.value, { at: Date.now(), kind: 'merged' }]
       }
-      rotateBackup(readRawDb())
+      if (result.backupsTrimmed) {
+        // Stockage plein : l'anneau a été réduit pour enregistrer la base ; on ne le remplit pas aussitôt.
+        externalEvents.value = [...externalEvents.value, { at: Date.now(), kind: 'backups-trimmed' }]
+      } else {
+        rotateBackup(readRawDb())
+      }
     } else {
       saveState.value = 'error'
       saveError.value = result.error
@@ -689,7 +694,13 @@ export const useDossiersStore = defineStore('dossiers', () => {
     else if (Array.isArray(payload?.steps) || payload?.meta) incoming = [payload]
     if (!incoming.length) return { ok: false, count: 0 }
 
-    commit({ backup: mode === 'replace', label: mode === 'replace' ? 'avant import dans le dossier courant' : '' })
+    // Réimporter un dossier déjà présent (même identifiant) le met à jour au lieu d'empiler une copie complète.
+    const isPresent = (raw) => Boolean(raw?.id) && dossiers.value.some((d) => d.id === raw.id)
+    const updatesExisting = mode !== 'replace' && !asCopies && incoming.some(isPresent)
+    commit({
+      backup: mode === 'replace' || updatesExisting,
+      label: mode === 'replace' ? 'avant import dans le dossier courant' : updatesExisting ? 'avant mise à jour par import' : ''
+    })
     const fallback = String(filename).replace(/\.json$/i, '')
 
     // Catalogues du fichier : réunis aux nôtres, jamais substitués
@@ -706,9 +717,13 @@ export const useDossiersStore = defineStore('dossiers', () => {
     })
 
     if (mode === 'replace' && active.value) {
-      // La version remplacée part à la corbeille : rien n'est perdu.
+      // La version remplacée part à la corbeille : rien n'est perdu. S'il s'agit d'une nouvelle
+      // version du même dossier, la sauvegarde automatique prise juste avant (et Ctrl+Z) suffisent :
+      // on n'empile pas une copie complète à chaque réimport.
       const previous = JSON.parse(JSON.stringify(active.value))
-      trash.value = [{ ...previous, id: uid('dos'), name: `${previous.name} (avant import)`, deletedAt: new Date().toISOString() }, ...trash.value]
+      if (incoming[0]?.id !== previous.id) {
+        trash.value = [{ ...previous, id: uid('dos'), name: `${previous.name} (avant import)`, deletedAt: new Date().toISOString() }, ...trash.value]
+      }
       const merged = sanitizeDossier(incoming[0], fallback)
       merged.id = active.value.id
       merged.name = active.value.name
@@ -719,9 +734,18 @@ export const useDossiersStore = defineStore('dossiers', () => {
     }
 
     let lastId = null
+    let updated = 0
     incoming.forEach((raw) => {
       const dossier = sanitizeDossier(raw, fallback)
-      if (asCopies || dossiers.value.some((d) => d.id === dossier.id) || trash.value.some((d) => d.id === dossier.id)) {
+      const existing = asCopies ? -1 : dossiers.value.findIndex((d) => d.id === dossier.id)
+      if (existing >= 0) {
+        dossier.updatedAt = new Date().toISOString()
+        dossiers.value.splice(existing, 1, dossier)
+        updated += 1
+        lastId = dossier.id
+        return
+      }
+      if (asCopies || trash.value.some((d) => d.id === dossier.id)) {
         dossier.id = uid('dos')
         dossier.steps.forEach((s) => {
           s.id = uid('step')
@@ -736,7 +760,7 @@ export const useDossiersStore = defineStore('dossiers', () => {
       lastId = dossier.id
     })
     if (lastId) activeId.value = lastId
-    return { ok: true, count: incoming.length, mode }
+    return { ok: true, count: incoming.length, updated, mode }
   }
 
   /* ------------------------------------------------------------ synchronisation */

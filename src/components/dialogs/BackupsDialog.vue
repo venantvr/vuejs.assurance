@@ -8,7 +8,7 @@ import { computed, ref } from 'vue'
 import BaseDialog from '../BaseDialog.vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
-import { listPreserved } from '@/lib/storage.js'
+import { clearBackups, listPreserved } from '@/lib/storage.js'
 import { downloadFile } from '@/lib/format.js'
 
 const store = useDossiersStore()
@@ -26,6 +26,20 @@ function restore (backup) {
   const result = store.restoreBackup(backup)
   ui.toast(`${result.count} dossier(s) restauré(s) en copie — comparez, puis mettez à la corbeille ce que vous ne gardez pas`)
   ui.closeDialog()
+}
+
+function clearAll () {
+  ui.confirm({
+    title: 'Vider les sauvegardes automatiques ?',
+    message: 'Les copies automatiques de la base seront supprimées pour libérer le stockage du navigateur. Vos dossiers ne sont pas touchés. Téléchargez d\'abord une sauvegarde complète si vous voulez garder un point de restauration.',
+    confirmLabel: 'Vider',
+    onConfirm: () => {
+      clearBackups()
+      refreshKey.value += 1
+      ui.toast('Sauvegardes automatiques vidées')
+      if (store.saveState === 'error') store.persistNow()
+    }
+  })
 }
 
 function download (backup) {
@@ -57,6 +71,11 @@ function downloadPreserved (entry) {
         <button class="btn btn-sm" @click="download(backup)">⬇ .json</button>
         <button class="btn btn-sm btn-primary" @click="restore(backup)">♻ Restaurer en copie</button>
       </div>
+    </div>
+    <div v-if="backups.length" class="row">
+      <span class="xsmall muted">Total : {{ Math.round(backups.reduce((sum, b) => sum + b.size, 0) / 1024) }} Ko dans le stockage du navigateur</span>
+      <span class="grow" />
+      <button class="btn btn-sm btn-danger" @click="clearAll">🗑 Vider les sauvegardes</button>
     </div>
     <div v-else class="empty">
       <b>Aucune sauvegarde automatique pour l'instant</b>

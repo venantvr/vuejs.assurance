@@ -6,7 +6,7 @@ import {
 } from '@/lib/model.js'
 import { tokenizeTextLinks, urlHostLabel } from '@/lib/format.js'
 import {
-  CORRUPT_PREFIX, DB_KEY, emptyDb, listPreserved, loadDb, mergeDb, saveDb
+  BACKUPS_KEY, CORRUPT_PREFIX, DB_KEY, clearBackups, emptyDb, listBackups, listPreserved, loadDb, mergeDb, saveDb
 } from '@/lib/storage.js'
 
 const env = installBrowserEnv()
@@ -107,6 +107,46 @@ describe('storage', () => {
     assert.equal(r3.merged, true)
     assert.equal(r3.rev, 3)
     assert.deepEqual(r3.db.dossiers.map((d) => d.name).sort(), ['Dossier 1', 'Dossier 2', 'Dossier 3'])
+  })
+
+  it('saveDb réduit les sauvegardes automatiques quand le stockage est plein, puis enregistre', () => {
+    const big = 'x'.repeat(4000)
+    localStorage.setItem(BACKUPS_KEY, JSON.stringify(
+      Array.from({ length: 8 }, (_, i) => ({ at: new Date(Date.UTC(2026, 0, 8 - i)).toISOString(), label: '', json: big }))
+    ))
+    // Quota simulé : 20 000 caractères au total, toutes clés confondues
+    const setItem = localStorage.setItem
+    localStorage.setItem = (key, value) => {
+      let used = 0
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k !== key) used += (localStorage.getItem(k) || '').length
+      }
+      if (used + String(value).length > 20000) {
+        const error = new Error('quota')
+        error.name = 'QuotaExceededError'
+        throw error
+      }
+      setItem(key, value)
+    }
+    try {
+      const d = createDossier('Gros dossier')
+      d.steps.push(createStep({ fact: 'y'.repeat(6000) }))
+      const result = saveDb({ ...emptyDb(), activeId: d.id, dossiers: [d] }, 0)
+      assert.equal(result.ok, true)
+      assert.equal(result.backupsTrimmed, true)
+      assert.ok(listBackups().length < 8)
+      assert.ok(localStorage.getItem(DB_KEY).includes('Gros dossier'))
+    } finally {
+      localStorage.setItem = setItem
+    }
+  })
+
+  it('clearBackups vide l’anneau de sauvegardes', () => {
+    localStorage.setItem(BACKUPS_KEY, JSON.stringify([{ at: new Date().toISOString(), label: '', json: '{}' }]))
+    assert.equal(clearBackups(), true)
+    assert.equal(listBackups().length, 0)
+    assert.equal(clearBackups(), false)
   })
 
   it('loadDb met un contenu illisible de côté sans jamais l’effacer', () => {
