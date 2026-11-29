@@ -10,3 +10,5 @@ dist/
 client_secret*.json
 client_id.txt
 kv.txt
+*assurance*.json
+*pieces_manquantes*.md

@@ -149,6 +149,12 @@ export function buildMailData (dossier, {
     ...steps.filter((s) => s.question?.trim() && !s.questionResolved).map((s) => ({ date: s.date, text: s.question.trim() })),
     ...(dossier.globalQuestions || []).filter((q) => q.status !== 'RESOLVED' && q.text?.trim()).map((q) => ({ date: '', text: q.text.trim() }))
   ]
+  const asksQuestions = sections.questions && openQuestions.length > 0
+  // Relance et mise en demeure exigent une réponse ; ailleurs (synthèse pour un expert,
+  // point d'étape), les questions sont présentées comme celles que se pose l'expéditeur.
+  const questionsHeading = kind === 'RELANCE' || kind === 'FORMEL'
+    ? 'Points nécessitant votre position écrite'
+    : 'Questions que je me pose'
 
   const oneLine = (value) => String(value || '').replace(/\s+/g, ' ').trim()
   const meta = dossier.meta || {}
@@ -175,7 +181,9 @@ export function buildMailData (dossier, {
   }
 
   const outroByKind = {
-    SYNTHESE: "Je reste à votre disposition pour tout complément et vous remercie de bien vouloir me confirmer par écrit votre position sur les points listés ci-dessus.",
+    SYNTHESE: asksQuestions
+      ? 'Je reste à votre disposition pour tout complément et vous remercie par avance de votre éclairage sur les questions que je me pose.'
+      : 'Je reste à votre disposition pour tout complément.',
     RELANCE: "Je vous remercie de bien vouloir m'indiquer par écrit, dans les meilleurs délais, la suite réservée aux points en attente ainsi que votre calendrier de traitement.",
     POINT: "Je vous remercie par avance de votre retour sur ces éléments.",
     FORMEL: "À défaut de réponse écrite motivée sous quinzaine à compter de ce message, je me verrai contraint de saisir le service réclamations puis, le cas échéant, le Médiateur de l'Assurance."
@@ -229,8 +237,8 @@ export function buildMailData (dossier, {
     }
   }
 
-  if (sections.questions && openQuestions.length) {
-    lines.push('', '— POINTS NÉCESSITANT VOTRE POSITION ÉCRITE —')
+  if (asksQuestions) {
+    lines.push('', `— ${questionsHeading.toUpperCase()} —`)
     openQuestions.forEach((q, i) => lines.push(`${i + 1}. ${q.date ? `[${formatDateFR(q.date)}] ` : ''}${q.text}`))
   }
 
@@ -279,10 +287,10 @@ export function buildMailData (dossier, {
 
   // Questions en attente (en avant pour la relance et la mise en demeure, sinon après la chronologie)
   const renderQuestionsHtml = () => {
-    if (!sections.questions || !openQuestions.length) return ''
+    if (!asksQuestions) return ''
     const q = []
     q.push('<div style="background:#f5f3ff;border:1px solid #ddd6fe;border-left:4px solid #7c3aed;border-radius:6px;padding:12px 16px;margin:0 0 18px 0;">')
-    q.push('<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#6d28d9;margin:0 0 8px 0;">Points nécessitant votre position écrite</div>')
+    q.push(`<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#6d28d9;margin:0 0 8px 0;">${escHtml(questionsHeading)}</div>`)
     q.push('<ol style="margin:0;padding-left:20px;font-size:13.5px;color:#1e293b;">')
     for (const item of openQuestions) {
       const dateTag = item.date ? `<span style="color:#64748b;font-size:12px;">[${escHtml(formatDateFR(item.date))}] </span>` : ''

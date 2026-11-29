@@ -53,7 +53,11 @@ describe('mail exporter', () => {
     assert.match(mail.html, /href="https:\/\/www\.appsheet\.com\/start\/abc123"/)
     assert.match(mail.html, /Jean Martin/)
     assert.match(mail.html, /06 11 22 33 44/)
-    assert.match(mail.html, /Points nécessitant votre position écrite/)
+    // Synthèse : questions présentées comme celles que se pose l'expéditeur, sans exiger de position
+    assert.match(mail.html, /Questions que je me pose/)
+    assert.ok(!mail.html.includes('position écrite'))
+    assert.match(mail.text, /— QUESTIONS QUE JE ME POSE —/)
+    assert.match(mail.html, /votre éclairage sur les questions que je me pose/)
     assert.ok(!mail.html.includes('[Nom, prénom]'))
     assert.match(buildMail(d), /^Objet : SIN-2026-42/)
   })
@@ -71,6 +75,9 @@ describe('mail exporter', () => {
     assert.ok(!mail.html.includes('Parties concernées'))
     assert.ok(!mail.html.includes('Bordereau des pièces jointes'))
     assert.match(mail.html, /Médiateur de l&#39;Assurance/)
+    // Mise en demeure : la demande de position écrite est conservée
+    assert.match(mail.html, /Points nécessitant votre position écrite/)
+    assert.match(mail.text, /— POINTS NÉCESSITANT VOTRE POSITION ÉCRITE —/)
   })
 
   it('extrait les adresses e-mail des parties et construit les URLs Gmail / mailto', () => {
