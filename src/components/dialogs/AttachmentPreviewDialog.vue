@@ -175,7 +175,10 @@ async function renderBlobResult (seq, fileRes, fallbackName, targetUrl) {
     return
   }
 
-  blobUrl.value = URL.createObjectURL(fileRes.blob)
+  const blobForUrl = (finalKind === 'pdf' && fileRes.blob.type !== 'application/pdf')
+    ? new Blob([fileRes.blob], { type: 'application/pdf' })
+    : fileRes.blob
+  blobUrl.value = URL.createObjectURL(blobForUrl)
   phase.value = 'native'
 }
 

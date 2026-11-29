@@ -213,6 +213,22 @@ function filenameFromDisposition (header) {
   return ''
 }
 
+const EXT_MIME = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', avif: 'image/avif',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg',
+  html: 'text/html', htm: 'text/html', txt: 'text/plain', csv: 'text/csv', json: 'application/json', md: 'text/markdown', eml: 'message/rfc822'
+}
+
+/** Drive /uc?export=download sert souvent les PDF en application/octet-stream : on restaure le vrai MIME d'après l'extension. */
+function inferMime (mime, filename) {
+  const clean = String(mime || '').split(';')[0].trim().toLowerCase()
+  if (clean && clean !== 'application/octet-stream' && clean !== 'binary/octet-stream') return clean
+  const ext = String(filename || '').match(/\.([A-Za-z0-9]{1,8})$/)?.[1]?.toLowerCase() || ''
+  return EXT_MIME[ext] || clean || 'application/octet-stream'
+}
+
 function isAccountsUrl (rawUrl) {
   try { return new URL(rawUrl).hostname === 'accounts.google.com' } catch { return false }
 }
@@ -306,12 +322,13 @@ export async function handleDriveProxy (request) {
   }
 
   const filename = filenameFromDisposition(disposition)
+  const resolvedMime = docType ? 'application/pdf' : inferMime(mime, filename)
   const headers = new Headers({
     'Content-Type': 'application/octet-stream',
     'Content-Security-Policy': 'sandbox',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, max-age=300',
-    'X-Drive-Mime': docType ? 'application/pdf' : (mime || 'application/octet-stream')
+    'X-Drive-Mime': resolvedMime
   })
   if (filename) headers.set('X-Drive-Filename', encodeURIComponent(filename))
   if (size > 0) headers.set('X-Drive-Size', String(size))

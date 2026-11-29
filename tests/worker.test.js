@@ -238,6 +238,28 @@ describe('worker /api/drive-proxy', () => {
     }
   })
 
+  it('restitue application/pdf dans X-Drive-Mime quand Drive sert un .pdf en application/octet-stream', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async () => {
+      const res = new Response(new Uint8Array([37, 80, 68, 70]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': 'attachment;filename="facture.pdf"'
+        }
+      })
+      Object.defineProperty(res, 'url', { value: 'https://drive.usercontent.google.com/download?id=1PdfOctet123456' })
+      return res
+    }
+    try {
+      const r = await worker.fetch(new Request('https://x.test/api/drive-proxy?id=1PdfOctet123456'), {})
+      assert.equal(r.status, 200)
+      assert.equal(r.headers.get('X-Drive-Mime'), 'application/pdf')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
   it('exporte un Google Doc public en PDF', async () => {
     const origFetch = globalThis.fetch
     globalThis.fetch = async (url) => {
