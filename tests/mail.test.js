@@ -1,0 +1,92 @@
+import { describe, it, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { createPinia, setActivePinia } from 'pinia'
+import { installBrowserEnv } from './helpers/browser-env.js'
+import { createDossier, createLink, createParty, createStep } from '@/lib/model.js'
+import { buildMail, buildMailData, extractPartyEmails, gmailComposeUrl, mailtoUrl } from '@/lib/exporters.js'
+import { useUiStore } from '@/stores/ui.js'
+
+const env = installBrowserEnv()
+
+beforeEach(() => {
+  env.reset()
+  setActivePinia(createPinia())
+})
+
+function sampleDossier () {
+  const d = createDossier('Sinistre eau')
+  d.meta.ref = 'SIN-2026-42'
+  d.meta.project = 'Extension maison'
+  d.meta.object = 'Infiltration plafond séjour'
+  d.meta.status = 'En attente de validation'
+  d.parties.push(createParty({ role: 'Assureur', name: 'Mutuelle X', contact: 'M. Durand — sinistres@mutuelle-x.fr' }))
+  d.parties.push(createParty({ role: 'Expert', name: 'Cabinet Y', contact: 'contact@cabinet-y.fr' }))
+  d.steps.push(createStep({
+    date: '2026-10-01',
+    category: 'SINISTRE',
+    fact: 'Constat fuite — voir https://www.appsheet.com/start/abc123',
+    actors: ['Assuré'],
+    amount: 285,
+    attachments: [{ code: 'PJ-01', name: 'Facture plombier', url: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMn/view' }],
+    links: [createLink({ label: 'Suivi AppSheet', url: 'https://www.appsheet.com/start/abc123' })],
+    question: 'Confirmez-vous la prise en charge des 285 € ?'
+  }))
+  return d
+}
+
+describe('mail exporter', () => {
+  it('produit objet séparé, HTML inline sûr avec liens cliquables et texte brut', () => {
+    const d = sampleDossier()
+    const mail = buildMailData(d, {
+      kind: 'SYNTHESE',
+      signature: { name: 'Jean Martin', phone: '06 11 22 33 44', email: 'jean@example.com' }
+    })
+
+    assert.equal(mail.subject, 'SIN-2026-42 — chronologie factuelle et pièces justificatives')
+    assert.match(mail.html, /<table[\s\S]*Chronologie factuelle|<div[^>]*>Chronologie factuelle/)
+    assert.match(mail.html, /href="https:\/\/drive\.google\.com\/file\/d\/1AbCdEfGhIjKlMn\/view"/)
+    assert.match(mail.html, /href="https:\/\/www\.appsheet\.com\/start\/abc123"/)
+    assert.match(mail.html, /Jean Martin/)
+    assert.match(mail.html, /06 11 22 33 44/)
+    assert.match(mail.html, /Points nécessitant votre position écrite/)
+    assert.ok(!mail.html.includes('[Nom, prénom]'))
+    assert.match(buildMail(d), /^Objet : SIN-2026-42/)
+  })
+
+  it('respecte les sections désactivées et échappe le HTML dangereux', () => {
+    const d = sampleDossier()
+    d.steps[0].fact = '<script>alert(1)</script> & devis'
+    const mail = buildMailData(d, {
+      kind: 'FORMEL',
+      sections: { parties: false, bordereau: false, amounts: false }
+    })
+
+    assert.ok(!mail.html.includes('<script>'))
+    assert.match(mail.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; devis/)
+    assert.ok(!mail.html.includes('Parties concernées'))
+    assert.ok(!mail.html.includes('Bordereau des pièces jointes'))
+    assert.match(mail.html, /Médiateur de l&#39;Assurance/)
+  })
+
+  it('extrait les adresses e-mail des parties et construit les URLs Gmail / mailto', () => {
+    const d = sampleDossier()
+    const emails = extractPartyEmails(d)
+    assert.deepEqual(emails.map((e) => e.email), ['sinistres@mutuelle-x.fr', 'contact@cabinet-y.fr'])
+
+    const gm = gmailComposeUrl({ to: 'sinistres@mutuelle-x.fr', subject: 'Relance SIN-42' })
+    assert.match(gm, /^https:\/\/mail\.google\.com\/mail\/\?view=cm&fs=1/)
+    assert.match(gm, /to=sinistres%40mutuelle-x\.fr/)
+    assert.match(gm, /su=Relance\+SIN-42/)
+
+    const mt = mailtoUrl({ to: 'sinistres@mutuelle-x.fr', subject: 'Relance', body: 'Bonjour' })
+    assert.equal(mt, 'mailto:sinistres%40mutuelle-x.fr?subject=Relance&body=Bonjour')
+  })
+
+  it('mémorise la signature courriel dans le store UI', () => {
+    const ui = useUiStore()
+    ui.setMailSignature({ name: 'Marie Curie', phone: '0600000000', email: 'marie@example.com' })
+    setActivePinia(createPinia())
+    const ui2 = useUiStore()
+    assert.deepEqual(ui2.mailSignature, { name: 'Marie Curie', phone: '0600000000', email: 'marie@example.com' })
+  })
+})

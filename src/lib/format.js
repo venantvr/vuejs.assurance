@@ -82,6 +82,45 @@ export async function copyToClipboard (text) {
   return ok
 }
 
+/**
+ * Copie un contenu riche (HTML + repli texte brut) dans le presse-papiers pour
+ * coller directement la mise en forme dans Gmail, Outlook, Thunderbird ou Mail.
+ */
+export async function copyRichHtml (html, plainText = '') {
+  const htmlStr = String(html || '')
+  const textStr = String(plainText || '')
+  if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([htmlStr], { type: 'text/html' }),
+          'text/plain': new Blob([textStr], { type: 'text/plain' })
+        })
+      ])
+      return true
+    } catch { /* bascule sur la méthode de repli */ }
+  }
+  try {
+    const host = document.createElement('div')
+    host.contentEditable = 'true'
+    host.style.position = 'fixed'
+    host.style.left = '-9999px'
+    host.style.opacity = '0'
+    host.innerHTML = htmlStr
+    document.body.appendChild(host)
+    const range = document.createRange()
+    range.selectNodeContents(host)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+    const ok = document.execCommand('copy')
+    sel.removeAllRanges()
+    document.body.removeChild(host)
+    if (ok) return true
+  } catch { /* repli texte brut */ }
+  return copyToClipboard(textStr)
+}
+
 /** Nom d'hôte court d'une URL (« appsheet.com »), utile quand un lien n'a pas de libellé. */
 export function urlHostLabel (rawUrl) {
   try {

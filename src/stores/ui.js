@@ -20,6 +20,12 @@ export const useUiStore = defineStore('ui', () => {
     ...DEFAULT_COLLAPSED,
     ...(prefs.collapsedSections && typeof prefs.collapsedSections === 'object' ? prefs.collapsedSections : {})
   })
+  /** Signature courriel mémorisée localement (jamais exportée dans le dossier). */
+  const mailSignature = ref({
+    name: typeof prefs.mailSignature?.name === 'string' ? prefs.mailSignature.name : '',
+    phone: typeof prefs.mailSignature?.phone === 'string' ? prefs.mailSignature.phone : '',
+    email: typeof prefs.mailSignature?.email === 'string' ? prefs.mailSignature.email : ''
+  })
   /**
    * Jeton d'accès Google Drive (lecture). Préférence locale du navigateur :
    * jamais inclus dans la base, les exports .json ou le courrier généré.
@@ -110,6 +116,15 @@ export const useUiStore = defineStore('ui', () => {
 
   function expandSection (key) {
     if (isCollapsed(key)) setSectionCollapsed(key, false)
+  }
+
+  function setMailSignature (patch = {}) {
+    mailSignature.value = {
+      name: String(patch.name ?? mailSignature.value.name ?? '').trim(),
+      phone: String(patch.phone ?? mailSignature.value.phone ?? '').trim(),
+      email: String(patch.email ?? mailSignature.value.email ?? '').trim()
+    }
+    savePrefs({ ...loadPrefs(), mailSignature: mailSignature.value })
   }
 
   function setDriveToken (value, expiresIn = 0) {
@@ -252,6 +267,8 @@ export const useUiStore = defineStore('ui', () => {
     isCollapsed,
     toggleSection,
     expandSection,
+    mailSignature,
+    setMailSignature,
     driveToken,
     driveTokenExpiresAt,
     driveTokenStale,
