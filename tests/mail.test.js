@@ -43,7 +43,12 @@ describe('mail exporter', () => {
     })
 
     assert.equal(mail.subject, 'SIN-2026-42 — chronologie factuelle et pièces justificatives')
-    assert.match(mail.html, /<table[\s\S]*Chronologie factuelle|<div[^>]*>Chronologie factuelle/)
+    assert.match(mail.html, /Chronologie factuelle/)
+    // Ordre dans chaque carte : date au-dessus -> texte -> liens/PJ en dessous
+    const idxDate = mail.html.indexOf('01/10/2026')
+    const idxFact = mail.html.indexOf('Constat fuite')
+    const idxPj = mail.html.indexOf('📎 PJ-01')
+    assert.ok(idxDate > 0 && idxFact > idxDate && idxPj > idxFact)
     assert.match(mail.html, /href="https:\/\/drive\.google\.com\/file\/d\/1AbCdEfGhIjKlMn\/view"/)
     assert.match(mail.html, /href="https:\/\/www\.appsheet\.com\/start\/abc123"/)
     assert.match(mail.html, /Jean Martin/)

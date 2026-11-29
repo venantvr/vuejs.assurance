@@ -296,58 +296,56 @@ export function buildMailData (dossier, {
     h.push(renderQuestionsHtml())
   }
 
-  // Tableau chronologique
+  // Chronologie : blocs pleine largeur (date + méta au-dessus, texte pleine largeur, pièces/liens en dessous)
   if (sections.timeline && steps.length) {
-    h.push(`<div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#334155;margin:0 0 8px 0;">${kind === 'POINT' ? 'Derniers événements' : 'Chronologie factuelle'}</div>`)
-    h.push('<table cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #e2e8f0;margin:0 0 18px 0;">')
-    h.push('<thead><tr style="background:#f1f5f9;">')
-    h.push('<th align="left" style="padding:8px 10px;border-bottom:1px solid #cbd5e1;font-size:11px;text-transform:uppercase;color:#475569;white-space:nowrap;">Date</th>')
-    h.push('<th align="left" style="padding:8px 10px;border-bottom:1px solid #cbd5e1;font-size:11px;text-transform:uppercase;color:#475569;">Fait constaté</th>')
-    if (showAmountCol) {
-      h.push('<th align="right" style="padding:8px 10px;border-bottom:1px solid #cbd5e1;font-size:11px;text-transform:uppercase;color:#475569;white-space:nowrap;">Montant</th>')
-    }
-    h.push('<th align="left" style="padding:8px 10px;border-bottom:1px solid #cbd5e1;font-size:11px;text-transform:uppercase;color:#475569;white-space:nowrap;">Pièces / Liens</th>')
-    h.push('</tr></thead><tbody>')
+    h.push(`<div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#334155;margin:0 0 10px 0;">${kind === 'POINT' ? 'Derniers événements' : 'Chronologie factuelle'}</div>`)
 
     for (const step of steps) {
       const cat = catOf(step.category)
+      const catColor = cat.color || '#475569'
       const who = actorsLabel(step)
       const ch = channelOf(step.channel)
-      const subBits = [
-        `<span style="display:inline-block;padding:1px 6px;border-radius:99px;font-size:11px;font-weight:600;background:#eef2ff;color:${escHtml(cat.color || '#334155')};">${escHtml(cat.short)}</span>`,
-        who ? `<span style="color:#475569;font-size:12px;">${escHtml(who)}</span>` : '',
-        ch ? `<span style="color:#64748b;font-size:12px;">${escHtml(ch.short)}</span>` : ''
-      ].filter(Boolean).join(' · ')
+      const amt = Number.parseFloat(step.amount) || 0
+
+      const headBits = [
+        `<b style="color:#0f172a;font-size:13.5px;">${escHtml(formatDateFR(step.date))}${step.time ? ` <span style="font-weight:400;color:#64748b;font-size:12px;">${escHtml(step.time)}</span>` : ''}</b>`,
+        `<span style="display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;font-weight:600;background:#f1f5f9;color:${escHtml(catColor)};">${escHtml(cat.short)}</span>`,
+        who ? `<span style="color:#475569;font-size:12.5px;">${escHtml(who)}</span>` : '',
+        ch ? `<span style="color:#64748b;font-size:12px;">${escHtml(ch.short)}</span>` : '',
+        sections.amounts && amt > 0 ? `<b style="color:#0f172a;font-size:12.5px;">${escHtml(formatCurrency(amt))}</b>` : ''
+      ].filter(Boolean).join(' <span style="color:#cbd5e1;">·</span> ')
 
       const refs = []
       for (const a of step.attachments || []) {
         const label = a.code ? `${a.code}${a.name ? ` · ${a.name}` : ''}` : (a.name || 'PJ')
         const href = safeUrl(a.url)
         refs.push(href
-          ? `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;font-weight:600;">${escHtml(label)}</a>`
-          : `<span style="color:#334155;font-weight:600;">${escHtml(label)}</span>`)
+          ? `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;font-weight:600;">📎 ${escHtml(label)}</a>`
+          : `<span style="color:#334155;font-weight:600;">📎 ${escHtml(label)}</span>`)
       }
       for (const l of step.links || []) {
         const href = safeUrl(l.url)
         if (!href) continue
-        refs.push(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">${escHtml(l.label || urlHostLabel(href))}</a>`)
+        refs.push(`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;text-decoration:underline;">🔗 ${escHtml(l.label || urlHostLabel(href))}</a>`)
       }
 
-      const amt = Number.parseFloat(step.amount) || 0
-      h.push('<tr>')
-      h.push(`<td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap;vertical-align:top;font-weight:600;color:#0f172a;">${escHtml(formatDateFR(step.date))}${step.time ? `<br><span style="font-weight:400;font-size:11px;color:#64748b;">${escHtml(step.time)}</span>` : ''}</td>`)
-      h.push(`<td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top;"><div>${linkifyHtml(step.fact)}</div><div style="margin-top:4px;">${subBits}</div>${step.impact?.trim() ? `<div style="margin-top:3px;font-size:12px;color:#475569;">&rarr; ${escHtml(step.impact)}</div>` : ''}</td>`)
-      if (showAmountCol) {
-        h.push(`<td align="right" style="padding:8px 10px;border-bottom:1px solid #e2e8f0;white-space:nowrap;vertical-align:top;font-variant-numeric:tabular-nums;">${amt > 0 ? escHtml(formatCurrency(amt)) : '<span style="color:#94a3b8;">—</span>'}</td>`)
+      h.push(`<div style="border:1px solid #e2e8f0;border-left:3px solid ${escHtml(catColor)};border-radius:6px;padding:10px 14px;margin:0 0 10px 0;background:#ffffff;">`)
+      h.push(`<div style="margin:0 0 6px 0;line-height:1.4;">${headBits}</div>`)
+      h.push(`<div style="font-size:13.5px;line-height:1.55;color:#1e293b;">${linkifyHtml(step.fact)}</div>`)
+      if (step.impact?.trim()) {
+        h.push(`<div style="margin-top:5px;font-size:12.5px;color:#475569;">&rarr; ${escHtml(step.impact)}</div>`)
       }
-      h.push(`<td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;vertical-align:top;font-size:12px;">${refs.length ? refs.join('<br>') : '<span style="color:#94a3b8;">—</span>'}</td>`)
-      h.push('</tr>')
+      if (refs.length) {
+        h.push(`<div style="margin-top:8px;padding-top:7px;border-top:1px dashed #e2e8f0;font-size:12.5px;line-height:1.6;">${refs.join(' &nbsp;&middot;&nbsp; ')}</div>`)
+      }
+      h.push('</div>')
     }
 
     if (showAmountCol) {
-      h.push(`<tr style="background:#f8fafc;"><td colspan="2" align="right" style="padding:8px 10px;font-weight:700;color:#334155;">Total chiffré</td><td align="right" style="padding:8px 10px;font-weight:700;color:#0f172a;white-space:nowrap;">${escHtml(formatCurrency(total))}</td><td style="padding:8px 10px;"></td></tr>`)
+      h.push(`<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 14px;margin:0 0 18px 0;font-size:13px;color:#334155;text-align:right;">Total chiffré : <b style="color:#0f172a;">${escHtml(formatCurrency(total))}</b></div>`)
+    } else {
+      h.push('<div style="height:8px;"></div>')
     }
-    h.push('</tbody></table>')
   }
 
   if (kind !== 'RELANCE' && kind !== 'FORMEL') {
