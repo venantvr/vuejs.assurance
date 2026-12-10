@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.10",
+    "fake-indexeddb": "6.2.8",
     "vite": "^8.3.7"
   }
 }

@@ -1,5 +1,10 @@
 /**
- * Base locale (localStorage).
+ * Base locale (IndexedDB, via une copie mémoire synchrone).
+ *
+ * L'application lit et écrit une copie en mémoire, chargée au démarrage par
+ * `initStorage` ; chaque écriture part ensuite dans IndexedDB (voir idb.js).
+ * L'ancien stockage (localStorage) n'est plus que lu : recopié une fois au
+ * premier lancement, il reste intact et consultable comme archive.
  *
  * Règle d'or : rien n'est jamais écrasé sans filet.
  *  - un contenu illisible est mis de côté (jamais remplacé) ;
@@ -20,6 +25,100 @@ const LEGACY_KEYS = ['chronoassur_db_v2', 'chronoassur_dossier_v1']
 
 const BACKUP_SLOTS = 8
 const BACKUP_MIN_INTERVAL = 2 * 60 * 1000 // 2 min entre deux sauvegardes automatiques
+
+/** Marque posée une fois l'ancien stockage (localStorage) recopié dans IndexedDB. */
+export const MIGRATION_KEY = 'vuejs_assurance_migration_v1'
+
+/* ------------------------------------------------------------------ magasin */
+
+const memory = new Map()
+let backend = null
+let unsubscribe = null
+let pending = Promise.resolve()
+const inflightDb = new Set() // écritures de base en cours (avec leurs reprises sur quota)
+const externalListeners = new Set()
+
+const isQuotaError = (error) => error?.name === 'QuotaExceededError' || /quota/i.test(String(error?.message))
+
+/** Lecture seule de l'ancien stockage : rien n'y est jamais écrit ni effacé. */
+function readLocal (key) {
+  try { return localStorage.getItem(key) } catch { return null }
+}
+
+function kvGet (key) {
+  return memory.has(key) ? memory.get(key) : null
+}
+
+/** Écritures IndexedDB mises en file : elles s'appliquent dans l'ordre. */
+function write (fn) {
+  const task = backend ? pending.then(fn, fn) : Promise.reject(new Error('stockage IndexedDB indisponible dans ce navigateur'))
+  pending = task.catch(() => {})
+  return task
+}
+
+function kvSet (key, value, options) {
+  memory.set(key, value)
+  return write(() => backend.put(key, value, options))
+}
+
+function kvRemove (key) {
+  memory.delete(key)
+  return write(() => backend.remove(key))
+}
+
+/**
+ * Charge le magasin avant le démarrage de l'application. Au premier lancement,
+ * la base et les préférences de l'ancien stockage sont recopiées (sans y toucher).
+ * Sans `backend` (IndexedDB indisponible), on travaille en mémoire et chaque
+ * enregistrement échoue, ce que l'application signale.
+ */
+export async function initStorage ({ backend: next = null } = {}) {
+  unsubscribe?.()
+  unsubscribe = null
+  externalListeners.clear()
+  memory.clear()
+  backend = null
+  pending = Promise.resolve()
+  inflightDb.clear()
+  let loadError = null
+  if (next) {
+    try {
+      // Le magasin n'est branché qu'une fois lu en entier : si la lecture échoue,
+      // rien n'y sera écrit (sinon un dossier de démonstration écraserait la base).
+      const loaded = next.loadAll()
+      for (const [key, value] of (typeof loaded?.then === 'function' ? await loaded : loaded)) memory.set(key, value)
+      backend = next
+      unsubscribe = backend.subscribe(({ key, value }) => {
+        if (value === null) memory.delete(key)
+        else memory.set(key, value)
+        for (const cb of externalListeners) cb(key)
+      })
+    } catch (error) {
+      memory.clear()
+      loadError = error
+    }
+  }
+  if (!memory.has(MIGRATION_KEY)) {
+    const legacyDb = memory.has(DB_KEY) ? null : readLocal(DB_KEY)
+    const legacyPrefs = memory.has(PREFS_KEY) ? null : readLocal(PREFS_KEY)
+    if (legacyDb) kvSet(DB_KEY, legacyDb).catch(() => {})
+    if (legacyPrefs) kvSet(PREFS_KEY, legacyPrefs).catch(() => {})
+    kvSet(MIGRATION_KEY, JSON.stringify({ at: new Date().toISOString(), db: Boolean(legacyDb), prefs: Boolean(legacyPrefs) })).catch(() => {})
+  }
+  return { persistent: Boolean(backend), error: loadError }
+}
+
+/** Promesse résolue quand toutes les écritures en cours sont terminées. */
+export async function flushStorage () {
+  while (inflightDb.size) await Promise.allSettled([...inflightDb])
+  await pending
+}
+
+/** Écritures d'un autre onglet (clé modifiée). Retourne de quoi se désabonner. */
+export function onExternalChange (cb) {
+  externalListeners.add(cb)
+  return () => externalListeners.delete(cb)
+}
 
 export function emptyDb () {
   return { version: 1, rev: 0, activeId: null, dossiers: [], trash: [], actors: [], categories: [] }
@@ -46,7 +145,7 @@ function readLegacy () {
   const dossiers = []
   for (const key of LEGACY_KEYS) {
     try {
-      const raw = localStorage.getItem(key)
+      const raw = readLocal(key)
       if (!raw) continue
       const parsed = JSON.parse(raw)
       if (Array.isArray(parsed?.dossiers)) {
@@ -82,18 +181,14 @@ export function normalizeDb (parsed) {
  * écrasé par la base : on pourra toujours tenter de le récupérer à la main.
  */
 function preserveUnreadable (raw) {
-  try {
-    const key = `${CORRUPT_PREFIX}${Date.now()}`
-    localStorage.setItem(key, raw)
-    return key
-  } catch {
-    return null
-  }
+  const key = `${CORRUPT_PREFIX}${Date.now()}`
+  kvSet(key, raw).catch(() => {})
+  return key
 }
 
 /** Contenu brut courant (null si absent). */
 export function readRawDb () {
-  try { return localStorage.getItem(DB_KEY) } catch { return null }
+  return kvGet(DB_KEY)
 }
 
 /** Base stockée telle quelle, ou null si absente / illisible. */
@@ -201,8 +296,6 @@ export function mergeDb (stored, local) {
 
 /* ----------------------------------------------------------------- écriture */
 
-const isQuotaError = (error) => error?.name === 'QuotaExceededError' || /quota/i.test(String(error?.message))
-
 function serialize (db, rev) {
   return JSON.stringify({
     version: 1,
@@ -221,7 +314,10 @@ function serialize (db, rev) {
  * enregistrement) : si le stockage a avancé entre-temps (autre onglet), la
  * base stockée est fusionnée avec la nôtre avant écriture.
  *
- * Retourne { ok, rev, merged, db, error }.
+ * La copie mémoire est à jour au retour ; `written` se résout quand IndexedDB
+ * l'est aussi (avec { backupsTrimmed }), ou se rejette avec le motif de l'échec.
+ *
+ * Retourne { ok, rev, merged, db, written }.
  */
 export function saveDb (db, knownRev) {
   let toWrite = db
@@ -239,30 +335,69 @@ export function saveDb (db, knownRev) {
 
   const rev = (Number.isFinite(baseRev) ? baseRev : 0) + 1
   const payload = serialize(toWrite, rev)
+  memory.set(DB_KEY, payload)
+  const written = writeDb(payload)
+  inflightDb.add(written)
+  written.catch(() => {}).finally(() => inflightDb.delete(written)) // l'appelant traite l'échec
+  return { ok: true, rev, merged, db: toWrite, written }
+}
+
+/**
+ * Dans la transaction d'écriture : si un autre onglet a écrit une révision au
+ * moins égale à la nôtre depuis notre lecture, on fusionne au lieu d'écraser.
+ */
+function resolveDbConflict (storedRaw, nextRaw) {
+  if (!storedRaw) return nextRaw
+  let stored
+  let next
   try {
-    localStorage.setItem(DB_KEY, payload)
-  } catch (error) {
-    if (!isQuotaError(error)) return { ok: false, merged, db: toWrite, error: String(error?.message || error) }
-    // La base vivante passe avant les sauvegardes : on réduit l'anneau, puis on réessaie.
-    for (const keep of [3, 1, 0]) {
-      if (!trimBackups(keep)) continue
-      try {
-        localStorage.setItem(DB_KEY, payload)
-        return { ok: true, rev, merged, db: toWrite, backupsTrimmed: true }
-      } catch (retryError) {
-        if (!isQuotaError(retryError)) return { ok: false, merged, db: toWrite, error: String(retryError?.message || retryError) }
-      }
-    }
-    return { ok: false, merged, db: toWrite, error: 'stockage du navigateur saturé' }
+    stored = JSON.parse(storedRaw)
+    next = JSON.parse(nextRaw)
+  } catch {
+    return nextRaw
   }
-  return { ok: true, rev, merged, db: toWrite }
+  if (!Number.isFinite(stored?.rev) || !Number.isFinite(next?.rev) || stored.rev < next.rev) return nextRaw
+  const a = normalizeDb(stored)
+  const b = normalizeDb(next)
+  if (!a || !b) return nextRaw
+  return serialize(mergeDb(a, b), stored.rev + 1)
+}
+
+/** La transaction a fusionné avec l'écriture d'un autre onglet : la mémoire s'aligne. */
+function adoptWritten (written, payload) {
+  if (written === payload || memory.get(DB_KEY) !== payload) return
+  memory.set(DB_KEY, written)
+  for (const cb of externalListeners) cb(DB_KEY)
+}
+
+const saveError = (error) => new Error(isQuotaError(error) ? 'stockage du navigateur saturé' : String(error?.message || error))
+
+/** Écrit la base dans IndexedDB ; en cas de quota, les sauvegardes cèdent la place à la base. */
+async function writeDb (payload) {
+  const options = { resolveConflict: resolveDbConflict }
+  try {
+    adoptWritten(await write(() => backend.put(DB_KEY, payload, options)), payload)
+    return { backupsTrimmed: false }
+  } catch (error) {
+    if (!isQuotaError(error)) throw saveError(error)
+  }
+  for (const keep of [3, 1, 0]) {
+    if (!(await trimBackups(keep))) continue
+    try {
+      adoptWritten(await write(() => backend.put(DB_KEY, payload, options)), payload)
+      return { backupsTrimmed: true }
+    } catch (error) {
+      if (!isQuotaError(error)) throw saveError(error)
+    }
+  }
+  throw new Error('stockage du navigateur saturé')
 }
 
 /* --------------------------------------------------------------- sauvegardes */
 
 export function listBackups () {
   try {
-    const parsed = JSON.parse(localStorage.getItem(BACKUPS_KEY))
+    const parsed = JSON.parse(kvGet(BACKUPS_KEY))
     return Array.isArray(parsed) ? parsed.filter((b) => b && b.at && b.json) : []
   } catch {
     return []
@@ -281,63 +416,89 @@ export function rotateBackup (rawJson, { force = false, label = '' } = {}) {
   if (!force && last && Date.now() - new Date(last.at).getTime() < BACKUP_MIN_INTERVAL) return false
   if (last && last.json === rawJson) return false
   const next = [{ at: new Date().toISOString(), label, json: rawJson }, ...backups].slice(0, BACKUP_SLOTS)
-  try {
-    localStorage.setItem(BACKUPS_KEY, JSON.stringify(next))
-    return true
-  } catch {
-    // quota : on tente avec moins d'entrées, puis on abandonne silencieusement
-    try {
-      localStorage.setItem(BACKUPS_KEY, JSON.stringify(next.slice(0, 3)))
-      return true
-    } catch { return false }
-  }
+  // quota : on garde moins d'entrées, puis on renonce (la base passe avant)
+  kvSet(BACKUPS_KEY, JSON.stringify(next))
+    .catch(() => kvSet(BACKUPS_KEY, JSON.stringify(next.slice(0, 3))))
+    .catch(() => kvRemove(BACKUPS_KEY))
+    .catch(() => {})
+  return true
 }
 
 /**
  * Réduit l'anneau de sauvegardes à ses `keep` entrées les plus récentes (0 = le vider).
- * Retourne true si de la place a été libérée.
+ * Résout à true si de la place a été libérée. Ne touche jamais l'ancien stockage.
  */
-export function trimBackups (keep = 0) {
-  try {
-    if (keep <= 0) {
-      const had = localStorage.getItem(BACKUPS_KEY) !== null
-      localStorage.removeItem(BACKUPS_KEY)
-      return had
-    }
-    const backups = listBackups()
-    if (backups.length <= keep) return false
-    localStorage.setItem(BACKUPS_KEY, JSON.stringify(backups.slice(0, keep)))
+export async function trimBackups (keep = 0) {
+  if (keep <= 0) {
+    if (!memory.has(BACKUPS_KEY)) return false
+    await kvRemove(BACKUPS_KEY).catch(() => {})
     return true
-  } catch {
-    try { localStorage.removeItem(BACKUPS_KEY); return true } catch { return false }
   }
+  const backups = listBackups()
+  if (backups.length <= keep) return false
+  try {
+    await kvSet(BACKUPS_KEY, JSON.stringify(backups.slice(0, keep)))
+  } catch {
+    await kvRemove(BACKUPS_KEY).catch(() => {})
+  }
+  return true
 }
 
-/** Vide l'anneau de sauvegardes automatiques. */
+/** Vide l'anneau de sauvegardes automatiques (pas celles de l'ancien stockage). */
 export function clearBackups () {
   return trimBackups(0)
 }
 
-/** Contenus illisibles mis de côté (clé + taille), pour information. */
-export function listPreserved () {
+/**
+ * Archive de l'ancien stockage (localStorage), en lecture seule : la base qui s'y
+ * trouvait au moment du passage à IndexedDB, puis ses sauvegardes automatiques.
+ */
+export function listLegacyBackups () {
   const out = []
+  const base = readLocal(DB_KEY)
+  if (base) {
+    let at = ''
+    try { at = JSON.parse(base)?.savedAt || '' } catch { /* illisible : listée quand même */ }
+    out.push({ at: at || new Date(0).toISOString(), label: 'base de l\'ancien stockage', json: base, legacy: true })
+  }
+  try {
+    const parsed = JSON.parse(readLocal(BACKUPS_KEY))
+    if (Array.isArray(parsed)) {
+      parsed.filter((b) => b && b.at && b.json).forEach((b) => out.push({ ...b, legacy: true }))
+    }
+  } catch { /* rien de lisible */ }
+  return out
+}
+
+/** Contenus illisibles mis de côté (clé + taille), y compris ceux de l'ancien stockage. */
+export function listPreserved () {
+  const at = (key) => new Date(Number(key.slice(CORRUPT_PREFIX.length))).toISOString()
+  const out = []
+  for (const [key, value] of memory) {
+    if (key.startsWith(CORRUPT_PREFIX)) out.push({ key, at: at(key), size: value.length, legacy: false })
+  }
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)
       if (key && key.startsWith(CORRUPT_PREFIX)) {
-        out.push({ key, at: new Date(Number(key.slice(CORRUPT_PREFIX.length))).toISOString(), size: (localStorage.getItem(key) || '').length })
+        out.push({ key, at: at(key), size: (readLocal(key) || '').length, legacy: true })
       }
     }
   } catch { /* ignore */ }
   return out.sort((a, b) => b.at.localeCompare(a.at))
 }
 
+/** Contenu d'un élément de `listPreserved`. */
+export function readPreserved (entry) {
+  return (entry?.legacy ? readLocal(entry.key) : kvGet(entry?.key)) || ''
+}
+
 /* ----------------------------------------------------------------- préfs */
 
 export function loadPrefs () {
-  try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {} } catch { return {} }
+  try { return JSON.parse(kvGet(PREFS_KEY)) || {} } catch { return {} }
 }
 
 export function savePrefs (prefs) {
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch { /* non bloquant */ }
+  kvSet(PREFS_KEY, JSON.stringify(prefs)).catch(() => { /* non bloquant */ })
 }

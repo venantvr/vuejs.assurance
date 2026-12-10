@@ -49,7 +49,7 @@ export const useUiStore = defineStore('ui', () => {
   /**
    * Passphrase de chiffrement, mémorisée dans ce navigateur (préférences locales,
    * jamais exportée ni envoyée) pour que la synchronisation soit automatique.
-   * La base en clair est déjà dans le même localStorage : rien d'exposé en plus.
+   * La base en clair est déjà dans le même stockage (IndexedDB) : rien d'exposé en plus.
    */
   const syncPassphrase = ref(typeof prefs.syncPassphrase === 'string' ? prefs.syncPassphrase : '')
   /** Synchronisation automatique active (par défaut dès que jeton + passphrase sont posés). */

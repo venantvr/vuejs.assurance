@@ -4,7 +4,7 @@ Application Vue 3 pour construire la **chronologie factuelle d'un sinistre**, nu
 justificatives, suivre les points d'arbitrage et générer le courrier à l'assureur.
 
 Stack : Vue 3 (SFC, `<script setup>`) · Pinia · Vite · vuedraggable / SortableJS.
-Données locales (localStorage), sauvegarde et rechargement par fichier `.json`.
+Données locales (IndexedDB), sauvegarde et rechargement par fichier `.json`.
 
 ## Démarrer
 
@@ -35,7 +35,7 @@ src/
     ui.js               thème, densité, filtres, dialogues, notifications
   composables/          useTimeline, useFiles, useHotkeys, useClickOutside
   lib/                  model, parse (capture rapide), exporters (CSV/courrier),
-                        storage (localStorage + reprises), format, presets
+                        storage (copie mémoire + IndexedDB, reprises), idb, format, presets
   styles/base.css       design system (thèmes clair/sombre, impression A4)
 archive/                page HTML monolithique d'origine + prototype Vue via CDN
 ```
@@ -141,7 +141,7 @@ L'application est une **PWA** : manifeste (`public/manifest.webmanifest`), icôn
 - **Hors ligne** : réseau d'abord (4 s), cache en secours, de sorte qu'une mise à jour est vue dès
   qu'on est en ligne. Le service worker ne touche **jamais** à `/api/*` ni aux autres origines
   (Drive, authentification) et ne met en cache que des réponses 200 : aucune donnée n'y transite.
-  Les dossiers restent dans le `localStorage`.
+  Les dossiers restent dans IndexedDB.
 - **Cloudflare Access** : le manifeste est déclaré `crossorigin="use-credentials"` pour être servi
   avec le cookie de session (sans quoi Access le redirigerait et l'installation échouerait).
 - Mobile : barre du haut sur une seule rangée, tiroir plein écran, pièces regroupées, saisie en 16 px
@@ -160,13 +160,19 @@ Nom : `{compteur}_assurance_{référence}_avec-pieces_{date}.zip`.
 
 ## Données : rien n'est jamais perdu
 
-- Base locale : `localStorage`, clé `vuejs_assurance_db_v1`, enregistrement automatique 300 ms après
-  chaque modification, **vidé immédiatement** à la fermeture, au changement d'onglet, à la mise en
-  veille mobile (`beforeunload`, `pagehide`, `blur`, `visibilitychange`). `navigator.storage.persist()`
-  est demandé pour éviter l'éviction par le navigateur.
-- **Deux onglets** : chaque écriture porte un numéro de révision. Une écriture concurrente est
-  détectée et **fusionnée** (dossier par dossier, puis étape par étape : l'union l'emporte sur la
-  suppression) au lieu d'écraser ; l'autre onglet se recharge et le signale.
+- Base locale : **IndexedDB** (base `vuejs_assurance`, magasin `kv`), chargée avant l'affichage puis
+  tenue en copie mémoire synchrone ; enregistrement automatique 300 ms après chaque modification,
+  **vidé immédiatement** à la fermeture, au changement d'onglet, à la mise en veille mobile
+  (`beforeunload`, `pagehide`, `blur`, `visibilitychange`). L'état « enregistré » n'apparaît qu'une fois
+  IndexedDB à jour. `navigator.storage.persist()` est demandé pour éviter l'éviction par le navigateur.
+- **Ancien stockage (`localStorage`)** : au premier lancement, la base et les préférences y sont lues
+  et recopiées dans IndexedDB. Il n'est **plus jamais écrit ni effacé** : sa base et ses sauvegardes
+  restent consultables en lecture seule dans Fichier ▸ Sauvegardes automatiques (téléchargement ou
+  restauration en copie).
+- **Deux onglets** : chaque écriture porte un numéro de révision et se fait dans une transaction
+  IndexedDB. Une écriture concurrente est détectée et **fusionnée** (dossier par dossier, puis étape
+  par étape : l'union l'emporte sur la suppression) au lieu d'écraser ; les autres onglets sont
+  prévenus par `BroadcastChannel`, se rechargent et le signalent.
 - **Corbeille** : supprimer un dossier le met à la corbeille (menu 📁), restaurable sans limite de
   temps. L'effacement définitif prend une sauvegarde forcée juste avant.
 - **Catégories** : la suppression est douce — les étapes gardent leur classement (marqué `⌀`) et la

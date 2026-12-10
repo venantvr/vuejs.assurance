@@ -2,6 +2,9 @@
  * Environnement navigateur minimal en mémoire pour tester les stores Pinia et
  * composables sous Node.js.
  */
+import { createMemoryBackend } from '../../src/lib/idb.js'
+import { initStorage } from '../../src/lib/storage.js'
+
 export function installBrowserEnv () {
   const storage = new Map()
   const winListeners = new Map()
@@ -35,8 +38,15 @@ export function installBrowserEnv () {
     createElement: () => ({})
   }
 
-  return {
+  // Magasin IndexedDB simulé en mémoire, chargé de façon synchrone (voir initStorage)
+  const env = {
     storage,
+    backend: null,
+    useBackend (backend) {
+      env.backend = backend
+      initStorage({ backend })
+      return backend
+    },
     dispatchWindow (event, payload = {}) {
       for (const fn of winListeners.get(event) || []) fn(payload)
     },
@@ -44,6 +54,9 @@ export function installBrowserEnv () {
       storage.clear()
       winListeners.clear()
       docListeners.clear()
+      env.useBackend(createMemoryBackend())
     }
   }
+  env.useBackend(createMemoryBackend())
+  return env
 }
