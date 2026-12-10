@@ -10,7 +10,8 @@ import {
   sanitizeCategories, sanitizeDossier, todayISO, uid
 } from '@/lib/model.js'
 import {
-  DB_KEY, listBackups, loadDb, mergeDb, normalizeDb, readRawDb, readStoredDb, rotateBackup, sanitizeActors, saveDb
+  DB_KEY, listBackups, listLegacyBackups, loadDb, mergeDb, normalizeDb, onExternalChange, readRawDb, readStoredDb,
+  rotateBackup, sanitizeActors, saveDb
 } from '@/lib/storage.js'
 import { DOSSIER_TEMPLATES } from '@/lib/presets.js'
 
@@ -144,31 +145,41 @@ export const useDossiersStore = defineStore('dossiers', () => {
     saveTimer = setTimeout(persistNow, SAVE_DELAY)
   }
 
+  /**
+   * Enregistre la base. La copie mémoire est à jour aussitôt ; l'état ne passe à
+   * « enregistré » que lorsque IndexedDB a confirmé l'écriture.
+   */
   function persistNow () {
     clearTimeout(saveTimer)
     saveTimer = null
+    saveState.value = 'pending'
     const result = saveDb(currentDb(), knownRev)
-    if (result.ok) {
-      knownRev = result.rev
-      saveState.value = 'saved'
-      saveError.value = ''
-      if (result.merged) {
-        // Un autre onglet avait écrit entre-temps : la fusion est déjà stockée,
-        // on aligne la mémoire dessus. L'historique local ne décrit plus cet état.
-        loadIntoState(result.db)
-        clearHistory()
-        externalEvents.value = [...externalEvents.value, { at: Date.now(), kind: 'merged' }]
-      }
-      if (result.backupsTrimmed) {
-        // Stockage plein : l'anneau a été réduit pour enregistrer la base ; on ne le remplit pas aussitôt.
-        externalEvents.value = [...externalEvents.value, { at: Date.now(), kind: 'backups-trimmed' }]
-      } else {
-        rotateBackup(readRawDb())
-      }
-    } else {
-      saveState.value = 'error'
-      saveError.value = result.error
+    const rev = result.rev
+    knownRev = rev
+    if (result.merged) {
+      // Un autre onglet avait écrit entre-temps : la fusion est déjà en mémoire,
+      // on aligne l'état dessus. L'historique local ne décrit plus cet état.
+      loadIntoState(result.db)
+      clearHistory()
+      externalEvents.value = [...externalEvents.value, { at: Date.now(), kind: 'merged' }]
     }
+    result.written
+      .then((outcome) => {
+        if (saveTimer || knownRev !== rev) return // une écriture plus récente a pris le relais
+        saveState.value = 'saved'
+        saveError.value = ''
+        if (outcome?.backupsTrimmed) {
+          // Stockage plein : l'anneau a été réduit pour enregistrer la base ; on ne le remplit pas aussitôt.
+          externalEvents.value = [...externalEvents.value, { at: Date.now(), kind: 'backups-trimmed' }]
+        } else {
+          rotateBackup(readRawDb())
+        }
+      })
+      .catch((error) => {
+        if (knownRev !== rev) return
+        saveState.value = 'error'
+        saveError.value = String(error?.message || error)
+      })
     return result
   }
 
@@ -191,7 +202,8 @@ export const useDossiersStore = defineStore('dossiers', () => {
   function bindLifecycle () {
     if (listenersBound || typeof window === 'undefined') return
     listenersBound = true
-    const flush = () => { if (saveState.value === 'pending') persistNow() }
+    // seules les modifications encore dans le tampon sont à écrire (une écriture lancée suit son cours)
+    const flush = () => { if (saveTimer) persistNow() }
     // Le tampon de 300 ms est vidé dès que l'onglet s'efface : fermeture, bascule
     // d'onglet, mise en veille mobile, mise en cache arrière (bfcache)…
     window.addEventListener('beforeunload', flush)
@@ -202,10 +214,8 @@ export const useDossiersStore = defineStore('dossiers', () => {
       else reloadIfStale()
     })
     window.addEventListener('focus', reloadIfStale)
-    // Écriture par un autre onglet
-    window.addEventListener('storage', (event) => {
-      if (event.key === DB_KEY || event.key === null) reloadIfStale()
-    })
+    // Écriture par un autre onglet (annoncée par IndexedDB / BroadcastChannel)
+    onExternalChange((key) => { if (key === DB_KEY) reloadIfStale() })
     // Demande au navigateur de ne pas évincer ce stockage sous pression disque
     try { navigator.storage?.persist?.() } catch { /* best effort */ }
   }
@@ -811,6 +821,15 @@ export const useDossiersStore = defineStore('dossiers', () => {
     })
   }
 
+  /** Archive de l'ancien stockage (localStorage), en lecture seule. */
+  function legacyBackups () {
+    return listLegacyBackups().map((b) => {
+      let count = 0
+      try { count = (JSON.parse(b.json).dossiers || []).length } catch { count = 0 }
+      return { at: b.at, label: b.label || '', dossiers: count, size: b.json.length, json: b.json, legacy: true }
+    })
+  }
+
   /** Restaure une sauvegarde : ses dossiers sont ajoutés en copies datées, rien n'est écrasé. */
   function restoreBackup (backup) {
     const parsed = JSON.parse(backup.json)
@@ -882,6 +901,7 @@ export const useDossiersStore = defineStore('dossiers', () => {
     reorderParties,
     importPayload,
     backups,
+    legacyBackups,
     restoreBackup,
     exportDb,
     mergeRemoteDb

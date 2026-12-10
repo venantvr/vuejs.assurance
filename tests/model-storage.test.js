@@ -6,8 +6,10 @@ import {
 } from '@/lib/model.js'
 import { tokenizeTextLinks, urlHostLabel } from '@/lib/format.js'
 import {
-  BACKUPS_KEY, CORRUPT_PREFIX, DB_KEY, clearBackups, emptyDb, listBackups, listPreserved, loadDb, mergeDb, saveDb
+  BACKUPS_KEY, CORRUPT_PREFIX, DB_KEY, MIGRATION_KEY, PREFS_KEY, clearBackups, emptyDb, flushStorage, listBackups,
+  listLegacyBackups, listPreserved, loadDb, loadPrefs, mergeDb, readPreserved, readRawDb, rotateBackup, saveDb, savePrefs
 } from '@/lib/storage.js'
+import { createMemoryBackend } from '@/lib/idb.js'
 
 const env = installBrowserEnv()
 
@@ -109,52 +111,129 @@ describe('storage', () => {
     assert.deepEqual(r3.db.dossiers.map((d) => d.name).sort(), ['Dossier 1', 'Dossier 2', 'Dossier 3'])
   })
 
-  it('saveDb réduit les sauvegardes automatiques quand le stockage est plein, puis enregistre', () => {
+  it('saveDb réduit les sauvegardes automatiques quand le stockage est plein, puis enregistre', async () => {
     const big = 'x'.repeat(4000)
-    localStorage.setItem(BACKUPS_KEY, JSON.stringify(
+    const backups = JSON.stringify(
       Array.from({ length: 8 }, (_, i) => ({ at: new Date(Date.UTC(2026, 0, 8 - i)).toISOString(), label: '', json: big }))
-    ))
-    // Quota simulé : 20 000 caractères au total, toutes clés confondues
-    const setItem = localStorage.setItem
-    localStorage.setItem = (key, value) => {
-      let used = 0
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i)
-        if (k !== key) used += (localStorage.getItem(k) || '').length
-      }
-      if (used + String(value).length > 20000) {
-        const error = new Error('quota')
-        error.name = 'QuotaExceededError'
-        throw error
-      }
-      setItem(key, value)
-    }
-    try {
-      const d = createDossier('Gros dossier')
-      d.steps.push(createStep({ fact: 'y'.repeat(6000) }))
-      const result = saveDb({ ...emptyDb(), activeId: d.id, dossiers: [d] }, 0)
-      assert.equal(result.ok, true)
-      assert.equal(result.backupsTrimmed, true)
-      assert.ok(listBackups().length < 8)
-      assert.ok(localStorage.getItem(DB_KEY).includes('Gros dossier'))
-    } finally {
-      localStorage.setItem = setItem
-    }
+    )
+    // Quota simulé : 20 000 caractères au total dans IndexedDB
+    env.useBackend(createMemoryBackend({ [BACKUPS_KEY]: backups, [MIGRATION_KEY]: '{}' }, { quota: 20000 }))
+    const d = createDossier('Gros dossier')
+    d.steps.push(createStep({ fact: 'y'.repeat(6000) }))
+    const result = saveDb({ ...emptyDb(), activeId: d.id, dossiers: [d] }, 0)
+    assert.equal(result.ok, true)
+    assert.deepEqual(await result.written, { backupsTrimmed: true })
+    assert.ok(listBackups().length < 8)
+    assert.ok(env.backend.data.get(DB_KEY).includes('Gros dossier'))
   })
 
-  it('clearBackups vide l’anneau de sauvegardes', () => {
-    localStorage.setItem(BACKUPS_KEY, JSON.stringify([{ at: new Date().toISOString(), label: '', json: '{}' }]))
-    assert.equal(clearBackups(), true)
+  it('saveDb signale « stockage saturé » si la base seule dépasse le quota', async () => {
+    env.useBackend(createMemoryBackend({ [MIGRATION_KEY]: '{}' }, { quota: 100 }))
+    const d = createDossier('Trop gros')
+    d.steps.push(createStep({ fact: 'z'.repeat(500) }))
+    const result = saveDb({ ...emptyDb(), activeId: d.id, dossiers: [d] }, 0)
+    await assert.rejects(result.written, /stockage du navigateur saturé/)
+    assert.ok(readRawDb().includes('Trop gros'), 'la copie mémoire garde la saisie')
+  })
+
+  it('clearBackups vide l’anneau de sauvegardes', async () => {
+    rotateBackup('{"dossiers":[]}', { force: true })
+    assert.equal(listBackups().length, 1)
+    assert.equal(await clearBackups(), true)
     assert.equal(listBackups().length, 0)
-    assert.equal(clearBackups(), false)
+    assert.equal(await clearBackups(), false)
   })
 
-  it('loadDb met un contenu illisible de côté sans jamais l’effacer', () => {
-    localStorage.setItem(DB_KEY, '{json cassé')
+  it('loadDb met un contenu illisible de côté sans jamais l’effacer', async () => {
+    env.useBackend(createMemoryBackend({ [DB_KEY]: '{json cassé', [MIGRATION_KEY]: '{}' }))
     const { db, preserved } = loadDb()
     assert.ok(preserved && preserved.startsWith(CORRUPT_PREFIX))
-    assert.equal(localStorage.getItem(preserved), '{json cassé')
+    await flushStorage()
+    assert.equal(env.backend.data.get(preserved), '{json cassé')
     assert.equal(db.dossiers.length, 0)
-    assert.equal(listPreserved().length, 1)
+    const list = listPreserved()
+    assert.equal(list.length, 1)
+    assert.equal(readPreserved(list[0]), '{json cassé')
+  })
+
+  it('écriture concurrente d’un autre onglet : fusion dans la transaction, rien n’est écrasé', async () => {
+    const d1 = createDossier('Onglet 1')
+    await saveDb({ ...emptyDb(), activeId: d1.id, dossiers: [d1] }, 0).written
+    // L'autre onglet écrit la révision 2 sans que celui-ci en soit encore informé
+    const d2 = createDossier('Onglet 2')
+    env.backend.data.set(DB_KEY, JSON.stringify({ version: 1, rev: 2, activeId: d2.id, dossiers: [d1, d2], trash: [], actors: [], categories: [] }))
+    const d3 = createDossier('Onglet 1 bis')
+    const result = saveDb({ ...emptyDb(), activeId: d3.id, dossiers: [d1, d3] }, 1)
+    assert.equal(result.rev, 2)
+    await result.written
+    const stored = JSON.parse(env.backend.data.get(DB_KEY))
+    assert.equal(stored.rev, 3)
+    assert.deepEqual(stored.dossiers.map((d) => d.name).sort(), ['Onglet 1', 'Onglet 1 bis', 'Onglet 2'])
+    assert.equal(readRawDb(), env.backend.data.get(DB_KEY), 'la mémoire s’aligne sur la fusion')
+  })
+})
+
+describe('passage du localStorage à IndexedDB', () => {
+  const legacyDb = JSON.stringify({ version: 1, rev: 41, savedAt: '2026-11-29T10:00:00.000Z', activeId: 'dos-a', dossiers: [{ id: 'dos-a', name: 'Sinistre', steps: [] }], trash: [] })
+  const legacyBackups = JSON.stringify([{ at: '2026-11-28T09:00:00.000Z', label: 'avant import', json: legacyDb }])
+  const seedLegacy = () => {
+    localStorage.setItem(DB_KEY, legacyDb)
+    localStorage.setItem(BACKUPS_KEY, legacyBackups)
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ theme: 'dark', syncToken: 'tok' }))
+    localStorage.setItem(`${CORRUPT_PREFIX}1700000000000`, '{ancien illisible')
+  }
+  const snapshot = () => JSON.stringify([...env.storage].sort())
+
+  it('recopie la base et les préférences au premier lancement, sans modifier le localStorage', async () => {
+    seedLegacy()
+    const before = snapshot()
+    env.useBackend(createMemoryBackend())
+    assert.equal(readRawDb(), legacyDb)
+    assert.equal(loadPrefs().theme, 'dark')
+    await flushStorage()
+    assert.equal(env.backend.data.get(DB_KEY), legacyDb)
+    assert.ok(env.backend.data.has(MIGRATION_KEY))
+
+    // On travaille ensuite normalement : le localStorage n'est jamais touché
+    const loaded = loadDb().db
+    const d = createDossier('Nouveau')
+    await saveDb({ ...loaded, dossiers: [...loaded.dossiers, d] }, loaded.rev).written
+    rotateBackup(readRawDb(), { force: true })
+    savePrefs({ ...loadPrefs(), theme: 'light' })
+    await clearBackups()
+    await flushStorage()
+    assert.equal(snapshot(), before)
+    assert.equal(JSON.parse(env.backend.data.get(DB_KEY)).rev, 42)
+  })
+
+  it('ne recopie plus une fois la migration faite', () => {
+    seedLegacy()
+    env.useBackend(createMemoryBackend({ [MIGRATION_KEY]: '{}', [DB_KEY]: JSON.stringify({ version: 1, rev: 3, dossiers: [] }) }))
+    assert.equal(JSON.parse(readRawDb()).rev, 3)
+  })
+
+  it('expose l’archive de l’ancien stockage en lecture seule', () => {
+    seedLegacy()
+    env.useBackend(createMemoryBackend({ [MIGRATION_KEY]: '{}' }))
+    const archive = listLegacyBackups()
+    assert.equal(archive.length, 2)
+    assert.equal(archive[0].json, legacyDb)
+    assert.equal(archive[0].at, '2026-11-29T10:00:00.000Z')
+    assert.equal(archive[1].label, 'avant import')
+    assert.ok(archive.every((b) => b.legacy))
+    const preserved = listPreserved()
+    assert.equal(preserved.length, 1)
+    assert.equal(preserved[0].legacy, true)
+    assert.equal(readPreserved(preserved[0]), '{ancien illisible')
+  })
+
+  it('sans IndexedDB : la base de l’ancien stockage s’affiche, et l’enregistrement échoue clairement', async () => {
+    seedLegacy()
+    const before = snapshot()
+    env.useBackend(null)
+    assert.equal(readRawDb(), legacyDb)
+    const loaded = loadDb().db
+    await assert.rejects(saveDb(loaded, loaded.rev).written, /IndexedDB indisponible/)
+    assert.equal(snapshot(), before)
   })
 })

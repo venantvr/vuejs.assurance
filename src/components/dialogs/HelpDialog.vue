@@ -109,7 +109,7 @@ const shortcuts = [
     <section>
       <b class="small">Où sont mes données, et que se passe-t-il si… ?</b>
       <ul class="small rules">
-        <li>Tout est stocké dans <b>votre navigateur</b> (localStorage, clé <code>{{ DB_KEY }}</code>) ; rien n'est envoyé sur internet.</li>
+        <li>Tout est stocké dans <b>votre navigateur</b> (IndexedDB, base <code>vuejs_assurance</code>). L'ancien stockage (localStorage, clé <code>{{ DB_KEY }}</code>) est conservé tel quel, en lecture seule : son contenu est consultable dans <b>Fichier ▸ Sauvegardes automatiques</b>.</li>
         <li><b>Deux onglets ouverts</b> : les modifications sont fusionnées, jamais écrasées ; l'autre onglet se recharge.</li>
         <li><b>Dossier supprimé</b> : il va à la corbeille (menu 📁), restaurable à tout moment.</li>
         <li><b>Catégorie supprimée</b> : les étapes gardent leur classement (<code>⌀</code>), la catégorie se restaure dans ⚙ Catégories.</li>

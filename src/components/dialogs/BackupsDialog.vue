@@ -8,7 +8,7 @@ import { computed, ref } from 'vue'
 import BaseDialog from '../BaseDialog.vue'
 import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
-import { clearBackups, listPreserved } from '@/lib/storage.js'
+import { clearBackups, listPreserved, readPreserved } from '@/lib/storage.js'
 import { downloadFile } from '@/lib/format.js'
 
 const store = useDossiersStore()
@@ -17,8 +17,11 @@ const ui = useUiStore()
 const refreshKey = ref(0)
 const backups = computed(() => { void refreshKey.value; return store.backups() })
 const preserved = computed(() => { void refreshKey.value; return listPreserved() })
+// Archive de l'ancien stockage (localStorage) : lue, jamais modifiée.
+const legacy = computed(() => { void refreshKey.value; return store.legacyBackups() })
 
 function when (iso) {
+  if (!iso || iso.startsWith('1970-')) return 'date inconnue'
   return new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
@@ -31,10 +34,10 @@ function restore (backup) {
 function clearAll () {
   ui.confirm({
     title: 'Vider les sauvegardes automatiques ?',
-    message: 'Les copies automatiques de la base seront supprimées pour libérer le stockage du navigateur. Vos dossiers ne sont pas touchés. Téléchargez d\'abord une sauvegarde complète si vous voulez garder un point de restauration.',
+    message: 'Les copies automatiques de la base seront supprimées pour libérer le stockage du navigateur. Vos dossiers ne sont pas touchés, ni l\'archive de l\'ancien stockage. Téléchargez d\'abord une sauvegarde complète si vous voulez garder un point de restauration.',
     confirmLabel: 'Vider',
-    onConfirm: () => {
-      clearBackups()
+    onConfirm: async () => {
+      await clearBackups()
       refreshKey.value += 1
       ui.toast('Sauvegardes automatiques vidées')
       if (store.saveState === 'error') store.persistNow()
@@ -48,7 +51,7 @@ function download (backup) {
 
 function downloadPreserved (entry) {
   try {
-    downloadFile(`assurance_contenu-illisible_${entry.at.replace(/[:.]/g, '-')}.txt`, localStorage.getItem(entry.key) || '', 'text/plain')
+    downloadFile(`assurance_contenu-illisible_${entry.at.replace(/[:.]/g, '-')}.txt`, readPreserved(entry), 'text/plain')
   } catch {
     ui.toast('Lecture impossible', { type: 'error' })
   }
@@ -82,6 +85,24 @@ function downloadPreserved (entry) {
       Elles se constituent au fil de vos modifications (au plus une toutes les deux minutes, et toujours avant une action destructive).
     </div>
 
+    <section v-if="legacy.length">
+      <b class="small">Archive de l'ancien stockage (lecture seule)</b>
+      <p class="xsmall muted">
+        Copies conservées dans l'ancien stockage du navigateur (localStorage) avant le passage à IndexedDB.
+        Elles ne sont jamais modifiées ni effacées par l'application : téléchargez-les ou restaurez-les en copie.
+      </p>
+      <div class="stack">
+        <div v-for="backup in legacy" :key="`legacy-${backup.at}-${backup.label}`" class="row bk-row">
+          <span class="badge">{{ when(backup.at) }}</span>
+          <span class="small">{{ backup.dossiers }} dossier(s) · {{ Math.round(backup.size / 1024) }} Ko</span>
+          <span v-if="backup.label" class="xsmall muted">{{ backup.label }}</span>
+          <span class="grow" />
+          <button class="btn btn-sm" @click="download(backup)">⬇ .json</button>
+          <button class="btn btn-sm btn-primary" @click="restore(backup)">♻ Restaurer en copie</button>
+        </div>
+      </div>
+    </section>
+
     <section v-if="preserved.length">
       <b class="small">Contenus illisibles mis de côté</b>
       <p class="xsmall muted">
@@ -92,6 +113,7 @@ function downloadPreserved (entry) {
         <div v-for="entry in preserved" :key="entry.key" class="row bk-row">
           <span class="badge badge-warn">{{ when(entry.at) }}</span>
           <span class="small mono">{{ entry.key }}</span>
+          <span v-if="entry.legacy" class="xsmall muted">ancien stockage</span>
           <span class="xsmall muted">{{ Math.round(entry.size / 1024) }} Ko</span>
           <span class="grow" />
           <button class="btn btn-sm" @click="downloadPreserved(entry)">⬇ Télécharger</button>
