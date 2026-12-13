@@ -54,7 +54,7 @@ export function channelOf (key) {
 
 /** Rôles usuels d'une partie au dossier (suggestions de saisie). */
 export const PARTY_ROLES = [
-  'MOA', 'MOE', 'Assurance MOE', 'Expert MOE', 'Entrepreneur', 'Assurance entrepreneur',
+  'MA', 'MO', 'Assurance MO', 'Expert MO', 'Entrepreneur', 'Assurance entrepreneur',
   'Assuré', 'Assureur', 'Expert assureur', 'Expert d\'assuré', 'Syndic', 'Avocat', 'Tiers'
 ]
 
