@@ -128,8 +128,16 @@ export function buildMailData (dossier, {
   steps: customSteps = null,
   sections: rawSections = {},
   signature = {},
-  categoryOf = null
+  categoryOf = null,
+  // Éléments décochés dans le détail de l'extrait (identifiants) : tout est inclus par défaut
+  excludedSteps = [],
+  excludedParties = [],
+  excludedAttachments = []
 } = {}) {
+  const skipStep = new Set(excludedSteps)
+  const skipParty = new Set(excludedParties)
+  const skipAtt = new Set(excludedAttachments)
+  const stepAttachments = (step) => (step.attachments || []).filter((a) => !skipAtt.has(a.id))
   const sections = {
     parties: true,
     timeline: true,
@@ -140,7 +148,7 @@ export function buildMailData (dossier, {
   }
   const catOf = (key) => (categoryOf ? categoryOf(key) : CATEGORIES[key]) || { short: key, icon: '', color: '#475569' }
   const allSteps = [...(dossier.steps || [])].sort(byDate)
-  const steps = selectSteps(dossier, { kind, steps: customSteps })
+  const steps = selectSteps(dossier, { kind, steps: customSteps }).filter((s) => !skipStep.has(s.id))
   const total = steps.reduce((sum, s) => sum + (Number.parseFloat(s.amount) || 0), 0)
   const lastStep = allSteps[allSteps.length - 1] || null
   const daysSinceLast = lastStep ? Math.max(0, daysBetween(lastStep.date, todayISO()) ?? 0) : null
@@ -169,9 +177,9 @@ export function buildMailData (dossier, {
 
   const parties = [...(dossier.parties || [])]
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-    .filter((p) => p.name?.trim() || p.role?.trim())
+    .filter((p) => (p.name?.trim() || p.role?.trim()) && !skipParty.has(p.id))
 
-  const attachments = steps.flatMap((s) => (s.attachments || []).filter((a) => a.code || a.name || a.url).map((a) => ({ step: s, a })))
+  const attachments = steps.flatMap((s) => stepAttachments(s).filter((a) => a.code || a.name || a.url).map((a) => ({ step: s, a })))
 
   const introByKind = {
     SYNTHESE: "Afin de faciliter l'instruction de ce dossier, vous trouverez ci-dessous la synthèse factuelle, la chronologie des événements et les pièces justificatives associées.",
@@ -228,7 +236,7 @@ export function buildMailData (dossier, {
       const ch = channelOf(step.channel)
       if (ch) details.push(ch.short)
       if (sections.amounts && Number.parseFloat(step.amount) > 0) details.push(formatCurrency(step.amount))
-      const codes = (step.attachments || []).map((a) => a.code || a.name).filter(Boolean)
+      const codes = stepAttachments(step).map((a) => a.code || a.name).filter(Boolean)
       if (codes.length) details.push(codes.join(', '))
       const linkLabels = (step.links || []).filter((l) => l.url).map((l) => (l.label ? `${l.label} : ${l.url}` : l.url))
       if (linkLabels.length) details.push(linkLabels.join(' ; '))
@@ -324,7 +332,7 @@ export function buildMailData (dossier, {
       ].filter(Boolean).join(' <span style="color:#cbd5e1;">·</span> ')
 
       const refs = []
-      for (const a of step.attachments || []) {
+      for (const a of stepAttachments(step)) {
         const label = a.code ? `${a.code}${a.name ? ` · ${a.name}` : ''}` : (a.name || 'PJ')
         const href = safeUrl(a.url)
         refs.push(href

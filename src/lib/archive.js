@@ -44,9 +44,11 @@ export function collectPieces (dossier) {
  * @param {string} options.token       jeton Drive (peut être vide)
  * @param {(event:object)=>void} [options.onProgress]  { index, total, status, label, detail }
  * @param {{cancelled:boolean}} [options.signal]
- * @returns {Promise<{ blob: Blob, included: number, missing: number, total: number }>}
+ * @param {Iterable<string>} [options.excluded]  identifiants des pièces décochées (non copiées)
+ * @returns {Promise<{ blob: Blob, included: number, missing: number, excluded: number, total: number }>}
  */
-export async function buildArchive ({ dossier, json, jsonName, token, categoryOf = null, onProgress = () => {}, signal = { cancelled: false } }) {
+export async function buildArchive ({ dossier, json, jsonName, token, categoryOf = null, onProgress = () => {}, signal = { cancelled: false }, excluded = [] }) {
+  const skip = new Set(excluded)
   const pieces = collectPieces(dossier)
   const entries = [{ name: jsonName, data: json }]
   const report = []
@@ -60,6 +62,11 @@ export async function buildArchive ({ dossier, json, jsonName, token, categoryOf
     const line = { code: attachment.code || '', name: attachment.name || '', date: step.date, url: attachment.url || '' }
     onProgress({ index: i, total: pieces.length, status: 'running', label })
 
+    if (skip.has(attachment.id)) {
+      report.push({ ...line, ok: false, excluded: true, reason: 'décochée à l\'export' })
+      onProgress({ index: i, total: pieces.length, status: 'skipped', label, detail: 'décochée' })
+      continue
+    }
     const fileId = driveIdFromUrl(attachment.url)
     if (!attachment.url) {
       report.push({ ...line, ok: false, reason: 'aucun lien enregistré' })
@@ -95,7 +102,8 @@ export async function buildArchive ({ dossier, json, jsonName, token, categoryOf
   entries.push({ name: mdName, data: dossierToMarkdown(dossier, { categoryOf, pieceFiles }) })
 
   const included = report.filter((r) => r.ok).length
-  const missing = report.length - included
+  const excludedCount = report.filter((r) => r.excluded).length
+  const missing = report.length - included - excludedCount
   const text = [
     `Archive du dossier « ${dossier.name} »`,
     dossier.meta?.ref ? `Référence : ${dossier.meta.ref}` : null,
@@ -110,10 +118,14 @@ export async function buildArchive ({ dossier, json, jsonName, token, categoryOf
     included ? null : '(aucune)',
     '',
     '— PIÈCES NON INCLUSES —',
-    ...(report.filter((r) => !r.ok).map((r) => `${r.code || 'PJ'} ${r.name || 'document'} [${formatDateFR(r.date)}] — ${r.reason}${r.url ? `\n    ${r.url}` : ''}`)),
-    missing ? null : '(aucune)'
+    ...(report.filter((r) => !r.ok && !r.excluded).map((r) => `${r.code || 'PJ'} ${r.name || 'document'} [${formatDateFR(r.date)}] — ${r.reason}${r.url ? `\n    ${r.url}` : ''}`)),
+    missing ? null : '(aucune)',
+    ...(excludedCount
+      ? ['', '— PIÈCES EXCLUES DE L\'EXPORT (décochées) —',
+          ...report.filter((r) => r.excluded).map((r) => `${r.code || 'PJ'} ${r.name || 'document'} [${formatDateFR(r.date)}]`)]
+      : [])
   ].filter((l) => l !== null).join('\n')
   entries.push({ name: 'LISEZMOI.txt', data: text })
 
-  return { blob: createZip(entries), included, missing, total: report.length, report }
+  return { blob: createZip(entries), included, missing, excluded: excludedCount, total: report.length, report }
 }

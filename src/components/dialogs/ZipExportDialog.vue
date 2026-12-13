@@ -10,7 +10,7 @@ import { useDossiersStore } from '@/stores/dossiers.js'
 import { useUiStore } from '@/stores/ui.js'
 import { buildArchive, collectPieces } from '@/lib/archive.js'
 import { driveIdFromUrl } from '@/lib/gdrive.js'
-import { downloadFile, slugify } from '@/lib/format.js'
+import { downloadFile, formatDateFR, slugify } from '@/lib/format.js'
 import { todayISO } from '@/lib/model.js'
 
 const store = useDossiersStore()
@@ -18,7 +18,21 @@ const ui = useUiStore()
 
 const dossier = store.active
 const pieces = computed(() => (dossier ? collectPieces(dossier) : []))
-const driveCount = computed(() => pieces.value.filter((p) => driveIdFromUrl(p.attachment.url)).length)
+// Toutes les pièces sont cochées par défaut ; on décoche celles à ne pas copier.
+const excluded = ref(new Set())
+const selected = computed(() => pieces.value.filter((p) => !excluded.value.has(p.attachment.id)))
+const driveCount = computed(() => selected.value.filter((p) => driveIdFromUrl(p.attachment.url)).length)
+
+function toggle (id) {
+  const next = new Set(excluded.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  excluded.value = next
+}
+
+function setAll (checked) {
+  excluded.value = checked ? new Set() : new Set(pieces.value.map((p) => p.attachment.id))
+}
 
 const phase = ref('ready') // ready | running | done | error
 const lines = ref([])
@@ -59,13 +73,14 @@ async function start () {
       token: tokenOk.value ? ui.driveToken : '',
       categoryOf: (key) => store.category(key),
       signal,
+      excluded: [...excluded.value],
       onProgress: (e) => {
         if (e.status === 'running') { current.value = e.index; return }
         current.value = e.index + 1
         lines.value.push(e)
       }
     })
-    result.value = { included: archive.included, missing: archive.missing, total: archive.total }
+    result.value = { included: archive.included, missing: archive.missing, excluded: archive.excluded, total: archive.total }
     phase.value = 'done'
     save()
   } catch (error) {
@@ -77,7 +92,7 @@ async function start () {
 function save () {
   if (!archive) return
   downloadFile(zipName(), archive.blob, 'application/zip')
-  ui.toast(archive.missing
+  ui.toast(archive.missing || archive.excluded
     ? `Archive téléchargée — ${archive.included}/${archive.total} pièce(s) incluse(s), le détail est dans LISEZMOI.txt`
     : 'Archive téléchargée')
 }
@@ -99,13 +114,34 @@ const icons = { done: '✔', failed: '✕', skipped: '○' }
       <p class="small">
         L'archive contiendra le <b>JSON du dossier</b> (réimportable), le <b>même dossier en Markdown</b> lisible
         (liens vers les pièces copiées) et un dossier <code>pieces/</code> avec
-        <b>{{ driveCount }}</b> fichier(s) lu(s) sur Google Drive sur {{ pieces.length }} pièce(s), plus un
+        <b>{{ driveCount }}</b> fichier(s) lu(s) sur Google Drive sur {{ selected.length }} pièce(s) cochée(s), plus un
         <code>LISEZMOI.txt</code> qui détaille ce qui est inclus ou non.
       </p>
-      <p v-if="pieces.length - driveCount" class="small muted">
-        {{ pieces.length - driveCount }} pièce(s) n'ont pas de lien Drive : elles seront listées avec leur lien, mais pas copiées
+      <p v-if="selected.length - driveCount" class="small muted">
+        {{ selected.length - driveCount }} pièce(s) cochée(s) n'ont pas de lien Drive : elles seront listées avec leur lien, mais pas copiées
         (un navigateur ne peut pas télécharger un lien quelconque).
       </p>
+      <div v-if="pieces.length" class="pick">
+        <div class="row">
+          <b class="small">Pièces à inclure : {{ selected.length }} / {{ pieces.length }}</b>
+          <span class="grow" />
+          <button class="btn btn-sm btn-ghost" type="button" @click="setAll(true)">Tout cocher</button>
+          <button class="btn btn-sm btn-ghost" type="button" @click="setAll(false)">Tout décocher</button>
+        </div>
+        <ul class="pick-list">
+          <li v-for="p in pieces" :key="p.attachment.id">
+            <label>
+              <input type="checkbox" :checked="!excluded.has(p.attachment.id)" @change="toggle(p.attachment.id)">
+              <span class="mono xsmall">{{ p.attachment.code || 'PJ' }}</span>
+              <span class="pick-txt">{{ p.attachment.name || 'document' }}</span>
+              <span class="xsmall muted">{{ formatDateFR(p.step.date) }}</span>
+            </label>
+          </li>
+        </ul>
+        <p v-if="excluded.size" class="xsmall muted">
+          Les pièces décochées ne sont pas copiées ; elles restent citées dans le JSON et le Markdown, et sont listées à part dans LISEZMOI.txt.
+        </p>
+      </div>
       <div v-if="needsToken" class="qbox warn">
         <b class="small">⚠ Drive n'est pas connecté</b>
         <p class="small">
@@ -123,7 +159,7 @@ const icons = { done: '✔', failed: '✕', skipped: '○' }
       </div>
       <p class="small muted">
         <template v-if="phase === 'running'">Pièce {{ Math.min(current + 1, pieces.length) }} sur {{ pieces.length }}…</template>
-        <template v-else-if="phase === 'done'">Terminé : {{ result.included }} pièce(s) incluse(s) sur {{ result.total }}.</template>
+        <template v-else-if="phase === 'done'">Terminé : {{ result.included }} pièce(s) incluse(s) sur {{ result.total }}<template v-if="result.excluded"> ({{ result.excluded }} décochée(s))</template>.</template>
         <template v-else>⚠ {{ errorMessage }}</template>
       </p>
       <ul class="lines">
@@ -161,5 +197,10 @@ const icons = { done: '✔', failed: '✕', skipped: '○' }
 .lines .failed .ico { color: var(--red); }
 .lines .skipped .ico { color: var(--text-faint); }
 .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick { display: flex; flex-direction: column; gap: 6px; }
+.pick-list { list-style: none; margin: 0; padding: 6px 8px; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.pick-list label { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; padding: 2px 0; cursor: pointer; min-width: 0; }
+.pick-list input { width: auto; margin: 0; flex: none; }
+.pick-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .warn { background: var(--amber-soft); border-color: color-mix(in srgb, var(--amber) 35%, transparent); }
 </style>
