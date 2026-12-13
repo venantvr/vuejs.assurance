@@ -106,7 +106,7 @@ async function copyAll () {
               class="party-role"
               :value="p.role"
               list="party-roles"
-              placeholder="Rôle — ex : MOE, Assurance MOE…"
+              placeholder="Rôle — ex : MO, Assurance MO…"
               @input="store.updateParty(p.id, { role: $event.target.value })"
             >
             <button class="btn btn-sm btn-ghost btn-danger no-print" title="Retirer cette partie" @click="remove(p)">✕</button>
