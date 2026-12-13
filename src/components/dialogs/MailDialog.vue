@@ -3,6 +3,7 @@
  * Fenêtre d'export courriel :
  * - 4 modèles (Synthèse complète, Relance, Point d'étape, Mise en demeure)
  * - Sections activables à la volée + option « étapes filtrées uniquement »
+ * - Détail : étapes, parties et pièces toutes cochées par défaut, décochables une à une
  * - Aperçu HTML fidèle (prêt à coller dans Gmail / Outlook) + vue texte brut éditable
  * - Destinataire suggéré depuis les Parties, objet séparé, signature mémorisée localement
  * - Action directe « Copier & ouvrir Gmail » (copie HTML + ouvre Gmail avec À et Objet)
@@ -19,7 +20,7 @@ import {
   gmailComposeUrl,
   mailtoUrl
 } from '@/lib/exporters.js'
-import { copyRichHtml, copyToClipboard, downloadFile, slugify } from '@/lib/format.js'
+import { copyRichHtml, copyToClipboard, downloadFile, formatDateFR, slugify } from '@/lib/format.js'
 
 const store = useDossiersStore()
 const ui = useUiStore()
@@ -37,6 +38,35 @@ const sections = reactive({
   questions: true,
   bordereau: true
 })
+
+// Détail de l'extrait : tout est coché par défaut, on retient seulement ce qui est décoché.
+const showDetail = ref(false)
+const excluded = reactive({ steps: new Set(), parties: new Set(), attachments: new Set() })
+const excludedCount = computed(() => excluded.steps.size + excluded.parties.size + excluded.attachments.size)
+
+const detailSteps = computed(() => [...(store.active?.steps || [])]
+  .sort((a, b) => `${a.date}${a.time || ''}`.localeCompare(`${b.date}${b.time || ''}`)))
+const detailParties = computed(() => [...(store.active?.parties || [])]
+  .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+  .filter((p) => p.name?.trim() || p.role?.trim()))
+const detailAttachments = computed(() => detailSteps.value.flatMap((step) =>
+  (step.attachments || []).filter((a) => a.code || a.name || a.url).map((a) => ({ step, a }))))
+
+function toggleIn (kind, id) {
+  const next = new Set(excluded[kind])
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  excluded[kind] = next
+}
+
+function setAllIn (kind, ids, checked) {
+  excluded[kind] = checked ? new Set() : new Set(ids)
+}
+
+const excerpt = (text, max = 70) => {
+  const one = String(text || '').replace(/\s+/g, ' ').trim()
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one
+}
 
 const partyEmails = computed(() => (store.active ? extractPartyEmails(store.active) : []))
 const to = ref(partyEmails.value[0]?.email || '')
@@ -58,7 +88,10 @@ const mailData = computed(() => {
     steps: useFiltered.value && ui.filtersActive ? visibleSteps.value : null,
     sections,
     signature: { name: sigName.value, phone: sigPhone.value, email: sigEmail.value },
-    categoryOf: (key) => store.category(key)
+    categoryOf: (key) => store.category(key),
+    excludedSteps: [...excluded.steps],
+    excludedParties: [...excluded.parties],
+    excludedAttachments: [...excluded.attachments]
   })
 })
 
@@ -173,6 +206,13 @@ function downloadTxt () {
       <button
         type="button"
         class="btn btn-sm"
+        :class="{ 'btn-primary': showDetail }"
+        title="Cocher / décocher les étapes, parties et pièces à inclure"
+        @click="showDetail = !showDetail"
+      >✂ Détail<template v-if="excludedCount"> ({{ excludedCount }} décoché{{ excludedCount > 1 ? 's' : '' }})</template></button>
+      <button
+        type="button"
+        class="btn btn-sm"
         :class="{ 'btn-primary': showSignature }"
         title="Renseigner votre signature (mémorisée localement)"
         @click="showSignature = !showSignature"
@@ -180,6 +220,60 @@ function downloadTxt () {
       <div class="view-toggle">
         <button type="button" class="btn btn-sm" :class="{ 'btn-primary': view === 'html' }" @click="view = 'html'">Aperçu</button>
         <button type="button" class="btn btn-sm" :class="{ 'btn-primary': view === 'text' }" @click="view = 'text'">Texte brut</button>
+      </div>
+    </div>
+
+    <!-- Détail de l'extrait : tout coché par défaut -->
+    <div v-if="showDetail" class="detail grid-3">
+      <div class="detail-col">
+        <div class="detail-head">
+          <b>Étapes {{ detailSteps.length - excluded.steps.size }}/{{ detailSteps.length }}</b>
+          <span class="grow" />
+          <button type="button" class="link" @click="setAllIn('steps', detailSteps.map((s) => s.id), true)">tout</button>
+          <button type="button" class="link" @click="setAllIn('steps', detailSteps.map((s) => s.id), false)">aucune</button>
+        </div>
+        <ul class="detail-list">
+          <li v-for="s in detailSteps" :key="s.id">
+            <label :title="s.fact">
+              <input type="checkbox" :checked="!excluded.steps.has(s.id)" @change="toggleIn('steps', s.id)">
+              <span class="xsmall muted nowrap">{{ formatDateFR(s.date) }}</span>
+              <span class="dl-txt">{{ excerpt(s.fact) }}</span>
+            </label>
+          </li>
+        </ul>
+      </div>
+      <div class="detail-col">
+        <div class="detail-head">
+          <b>Parties {{ detailParties.length - excluded.parties.size }}/{{ detailParties.length }}</b>
+          <span class="grow" />
+          <button type="button" class="link" @click="setAllIn('parties', detailParties.map((p) => p.id), true)">tout</button>
+          <button type="button" class="link" @click="setAllIn('parties', detailParties.map((p) => p.id), false)">aucune</button>
+        </div>
+        <ul class="detail-list">
+          <li v-for="p in detailParties" :key="p.id">
+            <label>
+              <input type="checkbox" :checked="!excluded.parties.has(p.id)" @change="toggleIn('parties', p.id)">
+              <span class="dl-txt">{{ [p.role, p.name].filter(Boolean).join(' — ') }}</span>
+            </label>
+          </li>
+        </ul>
+      </div>
+      <div class="detail-col">
+        <div class="detail-head">
+          <b>Pièces {{ detailAttachments.length - excluded.attachments.size }}/{{ detailAttachments.length }}</b>
+          <span class="grow" />
+          <button type="button" class="link" @click="setAllIn('attachments', detailAttachments.map((x) => x.a.id), true)">tout</button>
+          <button type="button" class="link" @click="setAllIn('attachments', detailAttachments.map((x) => x.a.id), false)">aucune</button>
+        </div>
+        <ul class="detail-list">
+          <li v-for="x in detailAttachments" :key="x.a.id">
+            <label :class="{ off: excluded.steps.has(x.step.id) }" :title="excluded.steps.has(x.step.id) ? 'Étape décochée : la pièce n\'apparaît pas' : x.a.name">
+              <input type="checkbox" :checked="!excluded.attachments.has(x.a.id)" @change="toggleIn('attachments', x.a.id)">
+              <span class="mono xsmall nowrap">{{ x.a.code || 'PJ' }}</span>
+              <span class="dl-txt">{{ x.a.name || 'document' }}</span>
+            </label>
+          </li>
+        </ul>
       </div>
     </div>
 
@@ -242,6 +336,25 @@ function downloadTxt () {
 .opt input { width: auto; margin: 0; }
 .opt-filter { color: var(--brand-ink); font-weight: 600; }
 .view-toggle { display: inline-flex; gap: 3px; }
+
+.detail {
+  padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.detail-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.detail-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.detail-head .link {
+  border: 0; background: none; padding: 0; font-size: 11.5px; color: var(--brand-ink);
+  cursor: pointer; text-decoration: underline;
+}
+.detail-list {
+  list-style: none; margin: 0; padding: 4px 6px; max-height: 220px; overflow: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.detail-list label { display: flex; align-items: baseline; gap: 6px; font-size: 12px; padding: 2px 0; cursor: pointer; min-width: 0; }
+.detail-list input { width: auto; margin: 0; flex: none; }
+.detail-list .dl-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-list .off { opacity: .45; }
 
 .sig-bar {
   padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--border);

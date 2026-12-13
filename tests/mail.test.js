@@ -94,6 +94,33 @@ describe('mail exporter', () => {
     assert.equal(mt, 'mailto:sinistres%40mutuelle-x.fr?subject=Relance&body=Bonjour')
   })
 
+  it('exclut les étapes, parties et pièces décochées ; tout est inclus par défaut', () => {
+    const d = sampleDossier()
+    d.steps.push(createStep({
+      date: '2026-10-05', category: 'SINISTRE', fact: 'Deuxième constat',
+      attachments: [{ code: 'PJ-02', name: 'Photo plafond', url: 'https://drive.google.com/file/d/2ZzZzZzZzZz/view' }]
+    }))
+    const full = buildMailData(d, { kind: 'SYNTHESE' })
+    assert.equal(full.stepsCount, 2)
+    assert.equal(full.attachmentsCount, 2)
+    assert.match(full.text, /Cabinet Y/)
+
+    const [s1, s2] = d.steps
+    const partial = buildMailData(d, {
+      kind: 'SYNTHESE',
+      excludedSteps: [s2.id],
+      excludedParties: [d.parties[1].id],
+      excludedAttachments: [s1.attachments[0].id]
+    })
+    assert.equal(partial.stepsCount, 1)
+    assert.ok(!partial.text.includes('Deuxième constat'))
+    assert.ok(!partial.text.includes('Cabinet Y'))
+    assert.match(partial.text, /Mutuelle X/)
+    assert.equal(partial.attachmentsCount, 0)
+    assert.ok(!partial.text.includes('PJ-01'), 'pièce absente de la chronologie et du bordereau')
+    assert.ok(!partial.html.includes('PJ-01'))
+  })
+
   it('mémorise la signature courriel dans le store UI', () => {
     const ui = useUiStore()
     ui.setMailSignature({ name: 'Marie Curie', phone: '0600000000', email: 'marie@example.com' })
